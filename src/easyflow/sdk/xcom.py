@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -50,3 +52,23 @@ def iter_xcom_args(value: Any) -> Iterator[XComArg]:
     elif isinstance(value, (list, tuple, set, frozenset)):
         for item in value:
             yield from iter_xcom_args(item)
+
+
+def encode_xcom(value: Any) -> bytes:
+    from easyflow.sdk.exceptions import XComSerializationError
+
+    try:
+        encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        # 编码器已检查循环引用；再检查它会静默转换的字典键。
+        pending = [value]
+        while pending:
+            item = pending.pop()
+            if isinstance(item, dict):
+                if any(not isinstance(key, str) for key in item):
+                    raise TypeError("XCom 字典的键必须是字符串。")
+                pending.extend(item.values())
+            elif isinstance(item, (tuple, list)):
+                pending.extend(item)
+        return encoded.encode("utf-8")
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise XComSerializationError(f"XCom value is not JSON serializable: {exc}") from exc

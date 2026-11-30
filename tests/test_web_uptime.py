@@ -123,7 +123,7 @@ def test_run_failure_survives_clear_and_successful_rerun(tmp_path, monkeypatch, 
 
     store.init_db(repair=False)
     with sqlite3.connect(store.path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == state_store._SCHEMA_VERSION
         assert connection.execute("SELECT COUNT(*) FROM task_try").fetchone()[0] == 0
     window = {"start_at": START, "end_at": START + timedelta(minutes=30),
               "now": START + timedelta(hours=1)}

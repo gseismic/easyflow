@@ -143,31 +143,38 @@ def serve(args) -> int:
             print(str(exc), file=sys.stderr)
             return 2
     scheduler = None
+    previous_term = signal.getsignal(signal.SIGTERM)
+
+    def stop_web(signum, frame):
+        # Uvicorn 退出时会重新触发 SIGTERM，让外层 finally 先回收自启子进程。
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, stop_web)
     log_handle = None
-    if not args.no_scheduler and not service.scheduler_running():
-        log_path = service.store.path.resolve().parent / "scheduler.log"
-        log_handle = log_path.open("ab")
-        command = [
-            sys.executable,
-            "-m",
-            "easyflow.cli",
-            "scheduler",
-            "--dags-folder",
-            args.dags_folder,
-            "--database-url",
-            args.database_url,
-            "--log-root",
-            args.log_root,
-            "--interval-seconds",
-            "2",
-            "--executor",
-            "local",
-        ]
-        scheduler = subprocess.Popen(
-            command, stdout=log_handle, stderr=subprocess.STDOUT
-        )
-    print(f"easyflow 管理界面：http://127.0.0.1:{args.port}", flush=True)
     try:
+        if not args.no_scheduler and not service.scheduler_running():
+            log_path = service.store.path.resolve().parent / "scheduler.log"
+            log_handle = log_path.open("ab")
+            command = [
+                sys.executable,
+                "-m",
+                "easyflow.cli",
+                "scheduler",
+                "--dags-folder",
+                args.dags_folder,
+                "--database-url",
+                args.database_url,
+                "--log-root",
+                args.log_root,
+                "--interval-seconds",
+                "2",
+                "--executor",
+                "local",
+            ]
+            scheduler = subprocess.Popen(
+                command, stdout=log_handle, stderr=subprocess.STDOUT
+            )
+        print(f"easyflow 管理界面：http://127.0.0.1:{args.port}", flush=True)
         uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
     finally:
         if scheduler is not None and scheduler.poll() is None:
@@ -179,4 +186,5 @@ def serve(args) -> int:
                 scheduler.wait(timeout=5)
         if log_handle is not None:
             log_handle.close()
+        signal.signal(signal.SIGTERM, previous_term)
     return 0

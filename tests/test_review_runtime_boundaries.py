@@ -495,7 +495,7 @@ def test_xcom_push_and_each_pull_are_json_snapshots(tmp_path, executor):
         "with DAG('snapshots') as dag:\n"
         "    @task\n    def push():\n"
         "        ti = get_current_context()['ti']\n"
-        "        value = {'value': [1], 1: (1, 2)}\n"
+        "        value = {'value': [1], '1': (1, 2)}\n"
         "        ti.xcom_push(key='snapshot', value=value)\n"
         "        value['value'][0] = 2\n"
         "        expected = {'value': [1], '1': [1, 2]}\n"

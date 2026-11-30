@@ -14,6 +14,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import cache
+from importlib.machinery import PathFinder
 from pathlib import Path
 from types import FunctionType, MethodType, ModuleType
 from typing import Any
@@ -257,7 +258,7 @@ def inspect_dags_from_file(
                 env=env,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
-                text=True,
+                text=False,
                 timeout=timeout,
                 check=False,
             )
@@ -266,7 +267,7 @@ def inspect_dags_from_file(
                 [], [DagParseIssue(path, None, f"DAG 解析超时（{timeout} 秒）。")]
             )
         if process.returncode != 0 or not output_path.exists():
-            detail = process.stderr.strip()[-2000:]
+            detail = process.stderr[-8000:].decode("utf-8", errors="replace").strip()[-2000:]
             message = f"DAG 解析进程退出，退出码 {process.returncode}。"
             return DagDiscoveryResult(
                 [], [DagParseIssue(path, None, f"{message} {detail}".strip())]
@@ -422,6 +423,10 @@ def _source_is_current(
         and file_hash(file_path) != source_sha256
     ):
         return False
+    for origin, (module_name, search_path) in getattr(dag, "_easyflow_imports", {}).items():
+        spec = PathFinder.find_spec(module_name, search_path)
+        if spec is None or spec.origin != origin:
+            return False
     return all(
         dependency_target(name) == target
         for name, target in getattr(dag, "_easyflow_dependency_targets", {}).items()
@@ -480,6 +485,7 @@ def _sources_from_module(
             for target, digest in dependencies.values():
                 if hashes.setdefault(target, digest) != digest:
                     raise DagSourceChanged(f"解析期间本地依赖已改变：{target}")
+            dag._easyflow_imports = finder.resolutions.copy()
             dag._easyflow_dependency_hashes = hashes
             dag._easyflow_dependency_targets = {
                 name: target for name, (target, _) in dependencies.items()
@@ -588,6 +594,7 @@ def _snapshot_dag(dag: DAG) -> dict[str, Any]:
         "source_sha256": dag._easyflow_source_sha256,
         "dependency_hashes": dag._easyflow_dependency_hashes,
         "dependency_targets": dag._easyflow_dependency_targets,
+        "imports": dag._easyflow_imports,
         "tasks": [_snapshot_task(dag, task) for task in dag.tasks],
     }
 
@@ -627,6 +634,7 @@ def _restore_snapshot(snapshot: dict[str, Any]) -> DAG:
     dag._easyflow_source_sha256 = snapshot["source_sha256"]
     dag._easyflow_dependency_hashes = snapshot["dependency_hashes"]
     dag._easyflow_dependency_targets = snapshot["dependency_targets"]
+    dag._easyflow_imports = snapshot["imports"]
     dag._easyflow_snapshot = True
     return dag
 

@@ -26,14 +26,15 @@ from easyflow.sdk.exceptions import (
 from easyflow.sdk.states import TaskInstanceState
 
 _DAG_ID_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
-_DAG_STACK: list[DAG] = []
+_DAG_STACK: ContextVar[tuple[DAG, ...]] = ContextVar("easyflow_dag_stack", default=())
 _REGISTERED_DAGS: ContextVar[list[DAG] | None] = ContextVar(
     "easyflow_registered_dags", default=None
 )
 
 
 def current_dag() -> "DAG | None":
-    return _DAG_STACK[-1] if _DAG_STACK else None
+    stack = _DAG_STACK.get()
+    return stack[-1] if stack else None
 
 
 @contextmanager
@@ -142,13 +143,14 @@ class DAG:
                 raise DagDefinitionError(f"{name} 必须大于 0。")
 
     def __enter__(self) -> "DAG":
-        _DAG_STACK.append(self)
+        _DAG_STACK.set((*_DAG_STACK.get(), self))
         return self
 
     def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
-        popped = _DAG_STACK.pop()
-        if popped is not self:
+        stack = _DAG_STACK.get()
+        if not stack or stack[-1] is not self:
             raise RuntimeError("DAG context stack corrupted")
+        _DAG_STACK.set(stack[:-1])
         registry = _REGISTERED_DAGS.get()
         if exc_type is None and self.auto_register and registry is not None:
             registry.append(self)
@@ -182,6 +184,15 @@ class DAG:
                     raise TaskBindingError(
                         f"Task {task.task_id!r} 引用了不存在的上游任务 {upstream!r}。"
                     )
+            for downstream in task.downstream_task_ids:
+                other = self.task_dict.get(downstream)
+                if other is None or task.task_id not in other.upstream_task_ids:
+                    raise TaskBindingError(
+                        f"Task {task.task_id!r} 的下游依赖 {downstream!r} 未完整绑定。"
+                    )
+            if any(task.task_id not in self.task_dict[name].downstream_task_ids
+                   for name in task.upstream_task_ids):
+                raise TaskBindingError(f"Task {task.task_id!r} 的上游依赖未完整绑定。")
         self.topological_sort()
 
     def topological_sort(self) -> list[Any]:
@@ -232,6 +243,11 @@ class DAG:
         if logical_date.tzinfo is None:
             raise DagDefinitionError("logical_date 必须是带时区 datetime。")
         self.validate()
+        if self.start_date is not None and logical_date.astimezone(timezone.utc) < self.start_date.astimezone(timezone.utc):
+            return DagTestResult(
+                self.dag_id, f"test__{logical_date.isoformat()}", logical_date,
+                {name: TaskInstanceState.SKIPPED for name in self.task_dict}, {}, {},
+            )
         return run_dag_in_process(
             self, logical_date=logical_date, run_conf=run_conf or {}
         )

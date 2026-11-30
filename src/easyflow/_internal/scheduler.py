@@ -185,15 +185,24 @@ def run_scheduler_once_for_sources(
     owner: str | None = None,
     lease_seconds: int = 30,
     executor: str = "sequential",
-    parallelism: int = 1,
+    parallelism: int | None = None,
+    scan_root: Path | None = None,
+    scan_dag_id: str | None = None,
 ) -> tuple[list[ScheduledRunSummary], list[SchedulerIssue]]:
     validate_executor(executor)
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         raise ValueError("now 必须带时区。")
+    if parallelism is not None and parallelism < 1:
+        raise ValueError("parallelism 必须大于 0。")
     with scheduler_session(
         store=store, owner=owner, lease_seconds=lease_seconds
     ) as heartbeat:
+        if scan_root is not None:
+            store.reconcile_removed_sources(scan_root, {s.dag_id for s in sources}, heartbeat.fence, scan_dag_id)
+        parallelism = store.configure_parallelism(
+            parallelism or 1, override=parallelism is not None, scheduler_fence=heartbeat.fence,
+        )
         return _run_sources_with_lease(
             sources=sources,
             store=store,
@@ -492,7 +501,7 @@ def run_scheduler_loop(
     interval_seconds: float = 5.0,
     max_loops: int | None = None,
     executor: str = "sequential",
-    parallelism: int = 1,
+    parallelism: int | None = None,
 ) -> list[ScheduledRunSummary]:
     validate_executor(executor)
     all_summaries: list[ScheduledRunSummary] = []
@@ -500,6 +509,10 @@ def run_scheduler_loop(
     with scheduler_session(
         store=store, owner=owner, lease_seconds=lease_seconds
     ) as heartbeat:
+        parallelism = store.configure_parallelism(
+            parallelism if parallelism is not None else 1, override=parallelism is not None,
+            scheduler_fence=heartbeat.fence,
+        )
         with SchedulerCoordinator(
             store, heartbeat, log_root, executor, parallelism
         ) as coordinator:
@@ -544,6 +557,7 @@ def create_backfill(
     dag = load_dag_snapshot(file_path, dag_id)
     if max_active_runs is not None and max_active_runs < 1:
         raise ValueError("max_active_runs 必须大于 0。")
+    max_active_runs = max_active_runs or 1
     ranges = backfill_logical_date_ranges(
         dag.schedule,
         start_date,
@@ -573,7 +587,7 @@ def create_backfill(
         for interval in iter_backfill_intervals(dag.schedule, first, last)
     )
     current = next(intervals, None)
-    batch_size = max_active_runs or 1
+    batch_size = max_active_runs
     with _run_pool(stopped, max_workers=batch_size, thread_name_prefix="easyflow-backfill") as pool:
         while current is not None:
             batch = []
@@ -608,6 +622,7 @@ def create_backfill(
                     file_path=file_path,
                     executor=executor,
                     parallelism=parallelism,
+                    wait_for_lock=True,
                 )
                 batch.append((interval, future))
                 current = next(intervals, None)
@@ -624,6 +639,7 @@ def create_backfill(
                         file_path=file_path,
                         executor=executor,
                         parallelism=parallelism,
+                        wait_for_lock=True,
                     )
                 summaries.append(
                     ScheduledRunSummary(

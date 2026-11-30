@@ -18,7 +18,7 @@ from easyflow.sdk.exceptions import (
     XComValueTooLargeError,
 )
 from easyflow.sdk.states import TaskInstanceState, TriggerRule
-from easyflow.sdk.xcom import RETURN_VALUE_KEY, XComArg
+from easyflow.sdk.xcom import RETURN_VALUE_KEY, XComArg, encode_xcom
 
 TERMINAL_STATES = {
     TaskInstanceState.SUCCESS,
@@ -50,14 +50,7 @@ class InMemoryXComStore:
 
 
 def _json_validate(value: Any) -> bytes:
-    try:
-        return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode(
-            "utf-8"
-        )
-    except (TypeError, ValueError) as exc:
-        raise XComSerializationError(
-            f"XCom value is not JSON serializable: {exc}"
-        ) from exc
+    return encode_xcom(value)
 
 
 def resolve_xcom_args(value: Any, xcom_store: InMemoryXComStore) -> Any:

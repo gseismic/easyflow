@@ -19,6 +19,7 @@ _IMPORT_LOCK = threading.RLock()
 class LocalSourceFinder:
     def __init__(self, dag_path: Path) -> None:
         self.dependencies: dict[str, tuple[str, str]] = {}
+        self.resolutions: dict[str, tuple[str, list[str]]] = {}
         self.roots = {dag_path.parent.resolve(), Path.cwd().resolve()}
         for parent in dag_path.parents:
             if (parent / "pyproject.toml").is_file() or (parent / ".git").exists():
@@ -49,6 +50,8 @@ class LocalSourceFinder:
             origin = Path(spec.loader.path).absolute()
             resolved = origin.resolve()
             if self.is_local(origin, resolved):
+                self.resolutions[str(origin)] = (fullname, [str(Path(entry or ".").absolute())
+                                                           for entry in (sys.path if path is None else path)])
                 spec.loader = _LocalSourceLoader(fullname, origin, resolved, self)
                 return spec
         return None

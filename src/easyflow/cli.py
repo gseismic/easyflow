@@ -390,24 +390,27 @@ def scheduler(
     try:
         validate_executor(executor)
         store = SQLiteStateStore(database_url)
-        chosen_parallelism = _configure_parallelism(store, parallelism)
+        if parallelism is not None and parallelism < 1:
+            raise ValueError("parallelism 必须大于 0。")
         if once:
             sources, parse_issues = _resolve_dag_sources(
                 file_path=file,
                 dags_folder=dags_folder,
                 dag_id=dag_id,
-                require_sources=True,
+                require_sources=bool(file or dag_id),
             )
             _print_dag_parse_issues(parse_issues)
             summaries, issues = run_scheduler_once_for_sources(
                 sources=sources,
+                scan_root=Path(dags_folder) if not file and not parse_issues else None,
+                scan_dag_id=dag_id,
                 store=store,
                 now=_parse_logical_date(now) if now else None,
                 log_root=log_root,
                 owner=owner,
                 lease_seconds=lease_seconds,
                 executor=executor,
-                parallelism=chosen_parallelism,
+                parallelism=parallelism,
             )
         elif now:
             _error("scheduler 常驻模式不接受 --now；请使用 --once。", 2)
@@ -422,7 +425,7 @@ def scheduler(
                 interval_seconds=interval_seconds,
                 max_loops=max_loops,
                 executor=executor,
-                parallelism=chosen_parallelism,
+                parallelism=parallelism,
             )
             issues = []
         else:
@@ -432,7 +435,7 @@ def scheduler(
                 lease_seconds=lease_seconds,
                 log_root=log_root,
                 executor=executor,
-                parallelism=chosen_parallelism,
+                parallelism=parallelism,
                 max_loops=max_loops,
                 file=file,
                 dags_folder=dags_folder,
@@ -659,8 +662,12 @@ def _run_scheduler_loop_for_sources(
             store=store, owner=args.owner, lease_seconds=args.lease_seconds
         ) as heartbeat,
     ):
+        chosen_parallelism = store.configure_parallelism(
+            args.parallelism if args.parallelism is not None else 1,
+            override=args.parallelism is not None, scheduler_fence=heartbeat.fence,
+        )
         with SchedulerCoordinator(
-            store, heartbeat, args.log_root, args.executor, args.parallelism
+            store, heartbeat, args.log_root, args.executor, chosen_parallelism
         ) as coordinator:
             while True:
                 summaries, scheduler_issues = coordinator.collect()
@@ -677,7 +684,13 @@ def _run_scheduler_loop_for_sources(
                 if issue_messages != last_issues:
                     _print_dag_parse_issues(result.issues)
                     last_issues = issue_messages
-                coordinator.submit(result.sources, datetime.now(timezone.utc))
+                if not result.pending:
+                    if not args.file and not result.issues:
+                        store.reconcile_removed_sources(
+                            Path(args.dags_folder), {s.dag_id for s in result.sources},
+                            heartbeat.fence, args.dag_id,
+                        )
+                    coordinator.submit(result.sources, datetime.now(timezone.utc))
                 loops += 1
                 if args.max_loops is not None and loops >= args.max_loops:
                     summaries, scheduler_issues = coordinator.collect(wait=True)

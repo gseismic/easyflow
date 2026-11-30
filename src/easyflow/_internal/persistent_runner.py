@@ -19,6 +19,7 @@ from easyflow._internal.dag_parser import (
     DagSourceChanged,
     dag_source_is_current,
     definition_hash_for_dag,
+    load_dag_snapshot,
 )
 from easyflow._internal.schedules import DataInterval
 from easyflow._internal.state_store import (
@@ -196,7 +197,7 @@ class PersistentDagRunner:
                     "创建 DagRun 前 DAG 源码或本地依赖已改变，请重新加载。"
                 )
 
-        self.store.create_dag_run(
+        return self.store.create_dag_run(
             dag=dag,
             run_id=run_id,
             run_type=run_type,
@@ -215,7 +216,6 @@ class PersistentDagRunner:
             reprocessing_behavior=reprocessing_behavior,
             check_definition=check_definition if file_path is not None else None,
         )
-        return run_id
 
     def run_existing(
         self,
@@ -227,6 +227,7 @@ class PersistentDagRunner:
         parallelism: int = 1,
         wait_for_retry: bool = True,
         wait_for_completion: bool = False,
+        wait_for_lock: bool = False,
     ) -> PersistentRunResult:
         """同步入口可等待同一次运行，扫描入口遇到锁争用时直接返回当前状态。"""
         validate_executor(executor)
@@ -251,7 +252,7 @@ class PersistentDagRunner:
             else:
                 state = result.state
             if (
-                not wait_for_completion
+                (not wait_for_completion and (not wait_for_lock or acquired))
                 or state in {DagRunState.SUCCESS, DagRunState.FAILED}
                 or not self.should_continue()
                 or self.store.is_dag_paused(dag.dag_id)
@@ -293,15 +294,25 @@ class PersistentDagRunner:
                 DagRunState(record.state),
                 self.store.list_task_states(dag.dag_id, run_id),
             )
-        if getattr(dag, "_easyflow_snapshot", False) and executor == "sequential":
-            executor = "local"
-            parallelism = 1
         if file_path is not None:
             current_hash = definition_hash_for_dag(dag, file_path)
             loaded_source = getattr(dag, "_easyflow_source_sha256", None)
             loaded_hash = definition_hash_for_dag(
                 dag, file_path, source_sha256=loaded_source
             )
+            if record.definition_hash and (loaded_hash != record.definition_hash or
+                    not dag_source_is_current(dag, file_path)):
+                try:
+                    fresh = load_dag_snapshot(file_path, dag.dag_id)
+                except DagSourceChanged:
+                    raise
+                except (ValueError, OSError):
+                    # 文件消失、DAG 移除或解析失败，可根据新指纹记录失败。
+                    current_hash = "<unavailable>"
+                else:
+                    dag = fresh
+                    current_hash = definition_hash_for_dag(dag, file_path)
+                    loaded_hash = definition_hash_for_dag(dag, file_path, source_sha256=dag._easyflow_source_sha256)
             if record.definition_hash is not None and (
                 record.definition_hash != current_hash
                 or record.definition_hash != loaded_hash
@@ -322,6 +333,9 @@ class PersistentDagRunner:
                     state=DagRunState.FAILED if failed else DagRunState(record.state),
                     task_states=self.store.list_task_states(dag.dag_id, run_id),
                 )
+        if getattr(dag, "_easyflow_snapshot", False) and executor == "sequential":
+            executor = "local"
+            parallelism = 1
         zone = run_timezone(record.logical_timezone)
         logical_date = datetime.fromisoformat(record.logical_date).astimezone(zone)
         conf = {}

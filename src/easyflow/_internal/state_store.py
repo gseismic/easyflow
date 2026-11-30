@@ -23,13 +23,14 @@ except ImportError:  # pragma: no cover - Windows
 
 from easyflow.sdk.exceptions import (
     StateConflictError,
-    XComSerializationError,
     XComValueTooLargeError,
 )
 from easyflow.sdk.states import DagRunState, TaskInstanceState
 
+from easyflow.sdk.xcom import encode_xcom
+
 MAX_XCOM_BYTES = 1_048_576
-_SCHEMA_VERSION = 2
+_SCHEMA_VERSION = 3
 
 
 class DagRunCapacityError(StateConflictError):
@@ -142,6 +143,9 @@ CREATE TABLE IF NOT EXISTS task_instance (
     PRIMARY KEY (dag_id, run_id, task_id, map_index),
     FOREIGN KEY (dag_id, run_id) REFERENCES dag_run(dag_id, run_id)
 );
+
+CREATE INDEX IF NOT EXISTS ix_running_task_expiration
+ON task_instance(lease_expires_at) WHERE state = 'running';
 
 CREATE TABLE IF NOT EXISTS task_try (
     dag_id TEXT NOT NULL,
@@ -303,10 +307,14 @@ class SQLiteStateStore:
             ).fetchall()
         return [row[0] for row in rows]
 
-    def configure_parallelism(self, value: int, *, override: bool = False) -> int:
+    def configure_parallelism(self, value: int, *, override: bool = False,
+                              scheduler_fence: SchedulerFence | None = None) -> int:
         if value < 1:
             raise ValueError("parallelism 必须大于 0。")
         with self._connect() as connection:
+            if scheduler_fence is not None:
+                connection.execute("BEGIN IMMEDIATE")
+                _assert_scheduler_lease(connection, scheduler_fence)
             if override:
                 connection.execute(
                     "INSERT INTO runtime_config(key, value) VALUES ('parallelism', ?) "
@@ -353,13 +361,25 @@ class SQLiteStateStore:
         scheduler_fence: SchedulerFence | None = None,
         reprocessing_behavior: str | None = None,
         check_definition: Callable[[], None] | None = None,
-    ) -> None:
+    ) -> str:
         now = _utc_now()
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             _assert_scheduler_lease(connection, scheduler_fence)
             if run_type == "scheduled" and _is_dag_paused(connection, dag.dag_id):
                 raise DagPaused(f"DAG {dag.dag_id!r} 已暂停。")
+            if run_type == "manual" and run_id.startswith(("scheduled__", "backfill__")):
+                raise ValueError("手动运行 ID 不能使用 scheduled__ 或 backfill__ 前缀。")
+            if run_type in {"scheduled", "backfill"}:
+                # 旧版本允许手动占用自动 ID，保留历史行及其所有外键。
+                base_id = run_id
+                suffix = 0
+                while connection.execute(
+                    "SELECT 1 FROM dag_run WHERE dag_id = ? AND run_id = ? AND run_type = 'manual'",
+                    (dag.dag_id, run_id),
+                ).fetchone():
+                    suffix += 1
+                    run_id = f"{base_id}__{suffix}"
             if run_type == "scheduled":
                 query = "SELECT 1 FROM dag_run WHERE dag_id = ? "
                 params: list[Any] = [dag.dag_id]
@@ -465,6 +485,8 @@ class SQLiteStateStore:
                     """,
                     (dag.dag_id, run_id, task.task_id),
                 )
+
+        return run_id
 
     def create_backfill(
         self,
@@ -1555,6 +1577,30 @@ class SQLiteStateStore:
                 (owner,),
             )
 
+    def reconcile_removed_sources(
+        self, root: Path, present: set[str], scheduler_fence: SchedulerFence,
+        dag_id: str | None = None,
+    ) -> None:
+        root = root.resolve()
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT r.dag_id, r.run_id, r.definition_hash, d.file_path FROM dag_run r "
+                "JOIN dag_definition d ON r.dag_id=d.dag_id "
+                "WHERE r.state IN ('queued','running') AND d.file_path IS NOT NULL"
+            ).fetchall()
+        for name, run_id, digest, file_path in rows:
+            if name in present or (dag_id is not None and name != dag_id):
+                continue
+            path = Path(file_path)
+            if not path.is_relative_to(root) or path.exists():
+                continue
+            with self.run_lock(name, run_id) as acquired:
+                if acquired and not path.exists():
+                    self.fail_dag_run_definition_changed(
+                        dag_id=name, run_id=run_id, expected_hash=digest,
+                        actual_hash="<missing>", scheduler_fence=scheduler_fence,
+                    )
+
     def fail_dag_run_definition_changed(
         self,
         *,
@@ -1562,6 +1608,7 @@ class SQLiteStateStore:
         run_id: str,
         expected_hash: str | None,
         actual_hash: str,
+        scheduler_fence: SchedulerFence | None = None,
     ) -> bool:
         """结束定义失配运行；仍有运行中任务持有租约时返回 False，等待再次扫描。"""
         payload = {
@@ -1571,6 +1618,7 @@ class SQLiteStateStore:
         }
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            _assert_scheduler_lease(connection, scheduler_fence)
             now = _utc_now()
             # 使用持久化任务列表，覆盖新定义中已删除的任务；只终止失效租约。
             expired = connection.execute(
@@ -2102,16 +2150,11 @@ def _retry_at(
 
 
 def _json_dumps_xcom(value: Any) -> str:
-    try:
-        encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-        byte_count = len(encoded.encode("utf-8"))
-    except (TypeError, ValueError) as exc:
-        raise XComSerializationError(
-            f"XCom value is not JSON serializable: {exc}"
-        ) from exc
+    encoded = encode_xcom(value)
+    byte_count = len(encoded)
     if byte_count > MAX_XCOM_BYTES:
         raise XComValueTooLargeError(f"XCom value exceeds {MAX_XCOM_BYTES} bytes.")
-    return encoded
+    return encoded.decode("utf-8")
 
 
 def _task_retries(dag: Any, task: Any) -> int:

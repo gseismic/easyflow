@@ -169,7 +169,7 @@ class DagDiscoveryPending(RuntimeError):
 
 class WebService:
     def __init__(self, dags_folder: str, database_url: str, log_root: str) -> None:
-        self.dags_folder = Path(dags_folder).resolve()
+        self.dags_folder = Path(dags_folder).absolute()
         self.log_root = Path(log_root).resolve()
         self.store = SQLiteStateStore(database_url)
         self.store.init_db(repair=False)
@@ -213,16 +213,18 @@ class WebService:
         with self._lock:
             return self.discovery.scan(wait_seconds=0.5)
 
-    def source(self, dag_id: str) -> DagSource:
+    def source(self, dag_id: str, *, require_complete: bool = False) -> DagSource:
         deadline = time.monotonic() + _SOURCE_DISCOVERY_WAIT_SECONDS
         while True:
             with self._lock:
                 remaining = max(0, deadline - time.monotonic())
                 discovered = self.discovery.scan(
-                    dag_id=dag_id, wait_seconds=min(0.5, remaining)
+                    dag_id=None if require_complete else dag_id, wait_seconds=min(0.5, remaining)
                 )
-            if discovered.sources:
-                return discovered.sources[0]
+            if not require_complete or not discovered.pending:
+                for source in discovered.sources:
+                    if source.dag_id == dag_id:
+                        return source
             if not discovered.pending:
                 raise LookupError(f"找不到 DAG：{dag_id}")
             if time.monotonic() >= deadline:
@@ -776,7 +778,7 @@ class WebService:
         self, record: DagRunRecord, *, source: DagSource | None = None
     ) -> DagSource:
         try:
-            source = source or self.source(record.dag_id)
+            source = source or self.source(record.dag_id, require_complete=True)
         except (LookupError, OSError, ValueError) as exc:
             raise DagSourceChanged(CLEAR_DEFINITION_MISMATCH) from exc
         if not definition_matches(source, record.definition_hash):
@@ -786,7 +788,8 @@ class WebService:
     def source_code(self, dag_id: str, run_id: str | None) -> dict:
         source = self.source(dag_id)
         path = source.file_path.resolve()
-        if not path.is_relative_to(self.dags_folder) or not path.is_file():
+        root = self.dags_folder.resolve()
+        if not path.is_relative_to(root) or not path.is_file():
             raise ValueError("DAG 源码不在指定的 DAG 目录中或已不存在。")
         with path.open("rb") as handle:
             raw = handle.read(1_000_001)
@@ -804,7 +807,7 @@ class WebService:
             if record.definition_hash and parsed_matches:
                 run_matches = definition_matches(source, record.definition_hash)
         return {
-            "path": str(path.relative_to(self.dags_folder)),
+            "path": str(path.relative_to(root)),
             "content": raw.decode("utf-8", errors="replace"),
             "parsed_matches": parsed_matches,
             "run_matches": run_matches,
@@ -815,7 +818,7 @@ class WebService:
         logical_date = datetime.now(timezone.utc)
 
         def enqueue() -> str:
-            source = self.source(dag_id)
+            source = self.source(dag_id, require_complete=True)
             return runner.create_manual_run(
                 source.dag,
                 file_path=source.file_path,

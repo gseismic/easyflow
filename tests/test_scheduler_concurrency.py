@@ -354,12 +354,12 @@ with DAG("b", schedule="@once") as dag:
         process.communicate(timeout=10)
 
 
-def test_daemon_schedules_good_dag_while_another_file_is_slow_to_parse(
+def test_daemon_schedules_good_dag_after_pending_definitions_are_checked(
     tmp_path,
 ) -> None:
     marker = tmp_path / "ran"
     (tmp_path / "a_slow.py").write_text(
-        "import time\ntime.sleep(5)\n", encoding="utf-8"
+        "import time\ntime.sleep(1)\n", encoding="utf-8"
     )
     (tmp_path / "b_good.py").write_text(
         f"""from easyflow.sdk import DAG, task
@@ -396,10 +396,10 @@ with DAG("good", schedule="@once") as dag:
         env=os.environ.copy(),
     )
     try:
-        deadline = time.monotonic() + 4
+        deadline = time.monotonic() + 10
         while not marker.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
-        assert marker.exists(), "慢解析文件不应阻止其他 DAG 调度"
+        assert marker.exists(), "确认目录中的 DAG ID 唯一后应及时派发"
     finally:
         process.terminate()
         process.communicate(timeout=10)
