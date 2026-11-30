@@ -109,3 +109,9 @@
 - 更新者为 Codex，已知模型系列为 GPT-6，环境未提供完整模型 ID。状态保持未解决。
 - 对比基准为 `a10a1a35b883d65208caaaf5aca5c64f1a1c0bda`。验收时为 `WORKTREE`，范围为 `src`、`tests` 和 `examples`。Ruff 0.17.4 诊断从 192 项变为 191 项，按相对文件、规则和消息对比新增 0 项，减少 `src/easyflow/_internal/cron.py` 的一项 `SIM102`。
 - `E4,E7,E9,F` 核心规则通过，默认全量检查仍受到既有诊断影响。[全量 Review 修复与复审结果](../plans/PLAN-20261125-001-model-unknown-review-fix-loop-OUTCOME.md)
+
+## 2026-11-30 17:59 Asia/Shanghai　修复验收
+
+更新者为 gpt-6.2-astra。状态由「未解决」变更为「已解决」。修复提交为 `a203fd615bab604c33fc7d9253f29a657155111c`。
+
+使用 `uv.lock` 对应的 Ruff 0.17.4 执行 `ruff check src tests examples`，从审查基线的 191 项诊断降至 0 项，命令以 0 退出。修正导入、类型用法及重复逻辑，在用户 DAG 执行和文件解析的异常边界保留逐处说明，编号示例单独适用文件名豁免。Python 3.11.14、3.14.2 全量各 388 项通过。 [实施计划](../plans/PLAN-20261130-001-gpt-6.2-astra-core-fixes.md) · [验收结果](../plans/PLAN-20261130-001-gpt-6.2-astra-core-fixes-OUTCOME.md)

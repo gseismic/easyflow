@@ -23,3 +23,9 @@
 ## 临时绕过
 
 对照测试时，选择不早于 DAG `start_date` 的逻辑日期，并检查任务状态或输出文件，不只检查 DAG 成功状态。需要处理更早的业务日期时，可在示例的运行参数中单独指定 `trade_date`。
+
+## 2026-11-30 17:59 Asia/Shanghai　修复验收
+
+更新者为 gpt-6.2-astra。状态由「未解决」变更为「已解决」。修复提交为 `6e4eb37f22e22b9ad127cff91543b9e95735f716`。集成验收提交为 `a203fd615bab604c33fc7d9253f29a657155111c`。
+
+用早于开始日期的逻辑时刻执行 `DAG.test()`，所有任务均为 `skipped`，尝试次数为 0，任务函数没有执行。CLI `dags test` 使用同一入口。验证依据为 `src/easyflow/sdk/dag.py:242` 及独立的早于开始时刻的任务调用。 [实施计划](../plans/PLAN-20261130-001-gpt-6.2-astra-core-fixes.md) · [验收结果](../plans/PLAN-20261130-001-gpt-6.2-astra-core-fixes-OUTCOME.md)

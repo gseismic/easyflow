@@ -22,3 +22,9 @@
 
 - 模型：Codex，基于 GPT-6；环境未提供实际模型 ID。
 - 依据文件系统记录，详情文件实际创建于 10:26:04，开头的 10:25 是创建前预分配编号的时间，并非文件实际创建时间。为保持已建立的 ID 与路径稳定，保留原编号；状态仍为未解决。
+
+## 2026-11-30 17:59 Asia/Shanghai　修复验收
+
+更新者为 gpt-6.2-astra。状态由「未解决」变更为「已解决」。修复提交为 `6e4eb37f22e22b9ad127cff91543b9e95735f716`。集成验收提交为 `a203fd615bab604c33fc7d9253f29a657155111c`。
+
+异步目录扫描有待解析文件时暂缓派发。用快速和延迟两个文件声明同一 ID，常驻调度器在发现冲突前后的运行数均为 0。Web 触发和清理也在使用当前定义前等待发现完成。依据为 `src/easyflow/cli.py:685`、`src/easyflow/web/service.py:823` 与 `tests/test_core_review_november.py:91`。 [实施计划](../plans/PLAN-20261130-001-gpt-6.2-astra-core-fixes.md) · [验收结果](../plans/PLAN-20261130-001-gpt-6.2-astra-core-fixes-OUTCOME.md)

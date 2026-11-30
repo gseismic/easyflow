@@ -22,3 +22,9 @@
 ## 临时绕过
 
 交互运行时可使用 `Ctrl+C`（`SIGINT`），并确认 Web 自启的 scheduler 进程已退出。若使用 `SIGTERM`，需确认原 scheduler 是否仍在运行；在确认没有需要保留的执行中任务后，可对该 scheduler 正常发送 `SIGINT`。独立启动、由 Web 复用的 scheduler 本来就不受 Web 停止控制。
+
+## 2026-11-30 17:59 Asia/Shanghai　修复验收
+
+更新者为 gpt-6.2-astra。状态由「未解决」变更为「已解决」。修复提交为 `6e4eb37f22e22b9ad127cff91543b9e95735f716`。集成验收提交为 `a203fd615bab604c33fc7d9253f29a657155111c`。
+
+在 Linux 临时目录启动真实 Web，等到其自启调度器取得租约后向 Web 发送 `SIGTERM`。Web 以 143 退出，子调度器停止续租。Web 通过 `src/easyflow/web/app.py:152` 注册处理函数，在同一进程的退出清理阶段回收自启子进程。 [实施计划](../plans/PLAN-20261130-001-gpt-6.2-astra-core-fixes.md) · [验收结果](../plans/PLAN-20261130-001-gpt-6.2-astra-core-fixes-OUTCOME.md)
