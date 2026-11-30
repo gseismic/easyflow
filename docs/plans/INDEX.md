@@ -79,3 +79,4 @@
 - 2026-11-25 01:03 Asia/Shanghai，[全量 Review 修复与复审结果](PLAN-20261125-001-model-unknown-review-fix-loop-OUTCOME.md)，已完成。14 项均已复验，376 项后端、39 项前端、构建、浏览器和打包验证通过。
 - 2026-11-25 01:24 Asia/Shanghai，[CLI 帮助兼容性修复计划](PLAN-20261125-002-model-unknown-cli-help-compatibility.md)，进行中。修复 Typer 依赖下限并验证 Miniconda 中的命令入口。
 - 2026-11-25 01:29 Asia/Shanghai，[CLI 帮助兼容性修复结果](PLAN-20261125-002-model-unknown-cli-help-compatibility-OUTCOME.md)，已完成（WORKTREE）。Miniconda 的 23 个帮助入口通过，379 项后端测试通过。
+- 2026-11-30 17:10 Asia/Shanghai，[核心修复与时间戳迁移计划](PLAN-20261130-001-gpt-6.2-astra-core-fixes.md)，进行中。
