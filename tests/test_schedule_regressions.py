@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -12,43 +12,34 @@ from easyflow._internal.persistent_runner import PersistentDagRunner
 from easyflow._internal.scheduler import create_backfill, run_scheduler_once
 from easyflow._internal.schedules import backfill_intervals, scheduler_intervals
 from easyflow._internal.state_store import SQLiteStateStore
+from easyflow._time import timestamp_us
 from easyflow.sdk import DAG
 
-UTC = timezone.utc
 
-
-@pytest.mark.parametrize(("day", "expected"), [
-    (date(2009, 10, 31), ["2009-10-31T00:00:00-03:00", "2009-10-31T00:30:00-03:00",
-                          "2009-10-31T23:00:00-03:00", "2009-10-31T23:30:00-03:00",
-                          "2009-10-31T23:30:00-04:00"]),
-    (date(2009, 11, 1), ["2009-11-01T00:00:00-03:00", "2009-11-01T00:00:00-04:00",
-                         "2009-11-01T00:30:00-04:00", "2009-11-01T23:00:00-04:00",
-                         "2009-11-01T23:30:00-04:00"]),
-])
-def test_backfill_date_excludes_neighboring_day_during_midnight_rollback(day, expected):
+@pytest.mark.parametrize("day", [date(2009, 10, 31), date(2009, 11, 1)])
+def test_backfill_date_uses_utc_during_midnight_rollback(day):
     intervals = backfill_intervals("0,30 0,23 * * *", day, day, ZoneInfo("America/Goose_Bay"))
-    assert [interval.logical_date.isoformat() for interval in intervals] == expected
+    assert [item.logical_date for item in intervals] == [
+        datetime(day.year, day.month, day.day, hour, minute, tzinfo=UTC)
+        for hour in [0, 23] for minute in [0, 30]
+    ]
 
 
-def test_backfill_date_skipped_by_timezone_has_no_intervals():
+def test_backfill_utc_date_exists_when_local_calendar_skipped_it():
     day = date(2011, 12, 30)
-    assert backfill_intervals("@daily", day, day, ZoneInfo("Pacific/Apia")) == []
+    intervals = backfill_intervals("@daily", day, day, ZoneInfo("Pacific/Apia"))
+    assert [i.logical_date for i in intervals] == [datetime(2011, 12, 30, tzinfo=UTC)]
 
 
-def test_backfill_cron_visits_all_occurrences_after_large_rollback():
+def test_negative_epoch_cron_uses_fixed_utc_hours():
     day = date(1969, 9, 30)
-    zone = ZoneInfo("Pacific/Kwajalein")
-    hours = {0, 6, 12, 18, 23}
-    start = datetime(1969, 9, 29, tzinfo=UTC)
-    candidates = [start + timedelta(hours=hour) for hour in range(96)]
-    expected = [stamp for stamp in candidates
-                if stamp.astimezone(zone).date() == day and stamp.astimezone(zone).hour in hours]
-    intervals = backfill_intervals("0 0,6,12,18,23 * * *", day, day, zone)
-    assert len(expected) == 9
-    assert [interval.logical_date.astimezone(UTC) for interval in intervals] == expected
+    intervals = backfill_intervals("0 0,6,12,18,23 * * *", day, day, ZoneInfo("Pacific/Kwajalein"))
+    assert [i.logical_date for i in intervals] == [
+        datetime(1969, 9, 30, hour, tzinfo=UTC) for hour in [0, 6, 12, 18, 23]
+    ]
 
 
-def test_named_timezone_snapshot_preserves_local_cron_hour_across_dst(tmp_path):
+def test_snapshot_normalizes_named_and_custom_zone_instants(tmp_path):
     path = tmp_path / "zones.py"
     path.write_text(
         """from datetime import datetime, tzinfo
@@ -77,11 +68,11 @@ unknown = DAG('unknown', start_date=datetime(2026, 1, 1, tzinfo=UnnamedZone()))
         encoding="utf-8",
     )
     discovery = inspect_dags_from_file(path)
-    assert [source.dag_id for source in discovery.sources] == ["named"]
-    assert discovery.issues[0].dag_id == "unknown" and "动态时区" in discovery.issues[0].message
+    assert [source.dag_id for source in discovery.sources] == ["named", "unknown"]
+    assert not discovery.issues
     dag = discovery.sources[0].dag
-    assert dag.start_date.tzinfo == ZoneInfo("America/New_York")
-    for month, utc_hour in [(1, 14), (7, 13)]:
+    assert dag.start_date == datetime(2026, 1, 1, 5, tzinfo=UTC)
+    for month, utc_hour in [(1, 9), (7, 9)]:
         now = datetime(2026, month, 5, 17, tzinfo=UTC)
         assert [i.logical_date.astimezone(UTC) for i in scheduler_intervals(dag, now)] == [
             now.replace(hour=utc_hour)
@@ -197,7 +188,7 @@ def test_history_start_boundary_uses_actual_instant_in_dst_fold():
     zone = ZoneInfo("America/New_York")
     last = datetime(2026, 11, 1, 1, 0, tzinfo=zone, fold=0)
     start = datetime(2026, 11, 1, 1, 0, tzinfo=zone, fold=1)
-    dag = DAG("fold_start", schedule="0,30 1 * * *", start_date=start, catchup=True)
+    dag = DAG("fold_start", schedule="0,30 6 * * *", start_date=start, catchup=True)
     before_start = datetime(2026, 11, 1, 1, 45, tzinfo=zone, fold=0)
     assert scheduler_intervals(dag, before_start, last_automated_date=last) == []
     intervals = scheduler_intervals(dag, start, last_automated_date=last)
@@ -292,9 +283,9 @@ with DAG("tz", schedule="0 9 * * *", start_date=datetime(2026, 7, 1, 9, tzinfo=t
     )
     run_id = summaries[0].run_id
     assert store.pull_xcom("tz", run_id, "context_values", "return_value") == [
-        "2026-07-08",
-        "2026-07-08T09:00:00+08:00",
-        "2026-07-08T09:00:00+08:00",
+        "2026-07-07",
+        "2026-07-07T09:00:00+00:00",
+        "2026-07-07T09:00:00+00:00",
     ]
     backfill = create_backfill(
         dag_id="tz",
@@ -306,10 +297,10 @@ with DAG("tz", schedule="0 9 * * *", start_date=datetime(2026, 7, 1, 9, tzinfo=t
     assert backfill.complete
     assert store.pull_xcom(
         "tz", backfill.runs[0].run_id, "context_values", "return_value"
-    )[1:] == ["2026-07-02T09:00:00+08:00", "2026-07-02T09:00:00+08:00"]
+    )[1:] == ["2026-07-02T09:00:00+00:00", "2026-07-02T09:00:00+00:00"]
 
 
-def test_manual_context_preserves_timezone_and_saved_interval(tmp_path):
+def test_manual_context_uses_utc_day_and_saved_interval(tmp_path):
     path = tmp_path / "manual.py"
     path.write_text("""
 from easyflow.sdk import DAG, task, get_current_context
@@ -323,18 +314,18 @@ with DAG("manual", schedule="@daily") as dag:
     store = SQLiteStateStore(f"sqlite:///{tmp_path / 'state.db'}")
     dag = load_dag_from_file(path, "manual")
     local = datetime.fromisoformat("2026-07-06T00:00:00+08:00")
-    assert dag.test(local).task_results["values"][0] == "2026-07-06"
+    assert dag.test(local).task_results["values"][0] == "2026-07-05"
     runner = PersistentDagRunner(store, log_root=tmp_path / "logs")
     run = runner.create_manual_run(dag, file_path=path, logical_date=local)
     with sqlite3.connect(store.path) as db:
         db.execute(
             "UPDATE dag_run SET data_interval_end = ? WHERE run_id = ?",
-            ("2026-07-08T00:00:00+00:00", run),
+            (timestamp_us("2026-07-08T00:00:00+00:00"), run),
         )
     assert runner.run_existing(dag, run_id=run, file_path=path).state.value == "success"
     assert store.pull_xcom("manual", run, "values", "return_value") == [
-        "2026-07-06",
-        "2026-07-08T08:00:00+08:00",
+        "2026-07-05",
+        "2026-07-08T00:00:00+00:00",
     ]
 
 
@@ -342,29 +333,29 @@ def test_cron_skips_spring_gap_and_orders_both_fall_folds():
     zone = ZoneInfo("America/New_York")
     before_gap = datetime(2026, 3, 8, 1, 59, tzinfo=zone)
     after_gap = cron_next_after("* * * * *", before_gap)
-    assert after_gap.isoformat() == "2026-03-08T03:00:00-04:00"
+    assert after_gap.isoformat() == "2026-03-08T07:00:00+00:00"
     before_fold = datetime(2026, 11, 1, 1, 59, tzinfo=zone, fold=0)
     after_fold = cron_next_after("* * * * *", before_fold)
-    assert after_fold.isoformat() == "2026-11-01T01:00:00-05:00"
+    assert after_fold.isoformat() == "2026-11-01T06:00:00+00:00"
     assert after_fold.astimezone(UTC) > before_fold.astimezone(UTC)
     assert cron_previous_before("* * * * *", after_fold).astimezone(
         UTC
     ) == before_fold.astimezone(UTC)
 
 
-def test_backfill_intervals_follow_local_day_across_dst():
+def test_backfill_utc_days_are_24_hours_across_dst():
     zone = ZoneInfo("America/New_York")
     intervals = backfill_intervals("@daily", date(2026, 3, 8), date(2026, 3, 9), zone)
     assert len(intervals) == 2
-    assert intervals[0].data_interval_start.isoformat() == "2026-03-08T00:00:00-05:00"
+    assert intervals[0].data_interval_start.isoformat() == "2026-03-08T00:00:00+00:00"
     assert intervals[0].data_interval_end == intervals[0].data_interval_start
-    assert intervals[1].data_interval_end.isoformat() == "2026-03-09T00:00:00-04:00"
+    assert intervals[1].data_interval_end.isoformat() == "2026-03-09T00:00:00+00:00"
     assert intervals[1].logical_date.astimezone(UTC) - intervals[
         0
-    ].logical_date.astimezone(UTC) == timedelta(hours=23)
+    ].logical_date.astimezone(UTC) == timedelta(hours=24)
 
 
-def test_local_executor_preserves_named_timezone_across_dst(tmp_path):
+def test_local_executor_and_sdk_project_named_zone_input_to_utc(tmp_path):
     path = tmp_path / "local_tz.py"
     path.write_text("""
 from datetime import datetime
@@ -374,7 +365,7 @@ with DAG("local_tz", schedule="@daily", start_date=datetime(2026, 3, 1, tzinfo=Z
     @task
     def values():
         c = get_current_context()
-        return [c["logical_date"].tzinfo.key, c["data_interval_end"].isoformat()]
+        return [c["logical_date"].tzname(), c["data_interval_end"].isoformat()]
     values()
 """)
     store = SQLiteStateStore(f"sqlite:///{tmp_path / 'db.sqlite'}")
@@ -390,4 +381,4 @@ with DAG("local_tz", schedule="@daily", start_date=datetime(2026, 3, 1, tzinfo=Z
         == "success"
     )
     assert store.pull_xcom("local_tz", run, "values", "return_value") == expected
-    assert expected == ["America/New_York", "2026-03-08T00:00:00-05:00"]
+    assert expected == ["UTC", "2026-03-08T05:00:00+00:00"]

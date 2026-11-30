@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 import pytest
 
@@ -14,8 +14,8 @@ from easyflow._internal.dag_parser import (
     loaded_definition_hash,
 )
 from easyflow._internal.schedules import backfill_intervals, scheduler_intervals
-from easyflow.sdk import DAG
 from easyflow.cli import main
+from easyflow.sdk import DAG
 
 
 def test_snapshot_serialization_error_does_not_hide_sibling_dags(tmp_path):
@@ -91,19 +91,19 @@ def test_cron_latest_interval_skips_weekend() -> None:
     dag = DAG(
         "cron",
         schedule="30 9 * * 1-5",
-        start_date=datetime(2026, 7, 1, tzinfo=timezone.utc),
+        start_date=datetime(2026, 7, 1, tzinfo=UTC),
     )
     interval = scheduler_intervals(
-        dag, datetime(2026, 7, 6, 10, 0, tzinfo=timezone.utc)
+        dag, datetime(2026, 7, 6, 10, 0, tzinfo=UTC)
     )[0]
 
     assert interval is not None
-    assert interval.logical_date == datetime(2026, 7, 6, 9, 30, tzinfo=timezone.utc)
+    assert interval.logical_date == datetime(2026, 7, 6, 9, 30, tzinfo=UTC)
     assert interval.data_interval_start == datetime(
-        2026, 7, 6, 9, 30, tzinfo=timezone.utc
+        2026, 7, 6, 9, 30, tzinfo=UTC
     )
     assert interval.data_interval_end == datetime(
-        2026, 7, 6, 9, 30, tzinfo=timezone.utc
+        2026, 7, 6, 9, 30, tzinfo=UTC
     )
 
 
@@ -115,11 +115,11 @@ def test_cron_backfill_includes_end_date_and_skips_weekend() -> None:
     )
 
     assert [interval.logical_date for interval in intervals] == [
-        datetime(2026, 7, 3, 9, 30, tzinfo=timezone.utc),
-        datetime(2026, 7, 6, 9, 30, tzinfo=timezone.utc),
+        datetime(2026, 7, 3, 9, 30, tzinfo=UTC),
+        datetime(2026, 7, 6, 9, 30, tzinfo=UTC),
     ]
     assert intervals[0].data_interval_end == datetime(
-        2026, 7, 3, 9, 30, tzinfo=timezone.utc
+        2026, 7, 3, 9, 30, tzinfo=UTC
     )
 
 
@@ -131,10 +131,10 @@ def test_croniter_extended_last_day_expression_is_supported() -> None:
     )
 
     assert [interval.logical_date for interval in intervals] == [
-        datetime(2026, 7, 31, 0, 0, tzinfo=timezone.utc)
+        datetime(2026, 7, 31, 0, 0, tzinfo=UTC)
     ]
     assert intervals[0].data_interval_end == datetime(
-        2026, 7, 31, 0, 0, tzinfo=timezone.utc
+        2026, 7, 31, 0, 0, tzinfo=UTC
     )
 
 
@@ -256,8 +256,8 @@ with DAG("cron_dir", schedule="0 0 * * *", start_date=datetime(2026, 7, 1, tzinf
         == 0
     )
     scheduler_out = capsys.readouterr().out
-    assert "cron_dir scheduled__2026-07-08T00:00:00+00:00 success" in scheduler_out
-    assert "daily_dir scheduled__2026-07-08T00:00:00+00:00 success" in scheduler_out
+    assert "cron_dir scheduled__1783468800000000 success" in scheduler_out
+    assert "daily_dir scheduled__1783468800000000 success" in scheduler_out
     assert cron_output.read_text() == "2026-07-08"
     assert daily_output.read_text() == "2026-07-08"
 
@@ -305,7 +305,7 @@ with DAG("folder_job", schedule="@daily") as dag:
         == 0
     )
     assert (
-        "folder_job manual__2026-07-06T00:00:00+00:00 success"
+        "folder_job manual__1783296000000000 success"
         in capsys.readouterr().out
     )
 

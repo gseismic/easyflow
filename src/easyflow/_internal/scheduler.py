@@ -10,8 +10,9 @@ from collections.abc import Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timezone
+from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import Self
 
 from easyflow._internal.dag_parser import (
     DagSource,
@@ -29,9 +30,8 @@ from easyflow._internal.schedules import (
     MAX_CATCHUP_PER_SCAN,
     backfill_intervals,
     backfill_logical_date_ranges,
-    dag_timezone,
     iter_backfill_intervals,
-    scheduler_intervals,
+    iter_scheduler_intervals,
 )
 from easyflow._internal.state_store import (
     BackfillRunNotEligible,
@@ -42,6 +42,7 @@ from easyflow._internal.state_store import (
     SchedulerLeaseLost,
     SQLiteStateStore,
 )
+from easyflow._time import timestamp_us, utc_datetime
 from easyflow.sdk.states import DagRunState
 
 
@@ -96,7 +97,6 @@ def _backfill_intervals(
         dag.schedule,
         start_date,
         end_date,
-        dag_timezone(dag),
         anchor=dag.start_date,
         max_intervals=max_intervals,
         start_bound=dag.start_date,
@@ -127,7 +127,7 @@ def preview_backfill(
     result = []
     for interval in intervals:
         latest = latest_states.get(
-            interval.logical_date.astimezone(timezone.utc).isoformat()
+            interval.logical_timestamp
         )
         eligible = (
             latest is None
@@ -151,12 +151,10 @@ def run_scheduler_once(
     owner: str | None = None,
     lease_seconds: int = 30,
     executor: str = "sequential",
-    parallelism: int = 1,
+    parallelism: int | None = None,
 ) -> list[ScheduledRunSummary]:
     validate_executor(executor)
-    now = now or datetime.now(timezone.utc)
-    if now.tzinfo is None:
-        raise ValueError("now 必须带时区。")
+    now = utc_datetime(now) if now is not None else datetime.now(UTC)
     if not use_lease:
         raise ValueError("不允许禁用 scheduler lease。")
     dag = load_dag_snapshot(file_path, dag_id)
@@ -190,9 +188,7 @@ def run_scheduler_once_for_sources(
     scan_dag_id: str | None = None,
 ) -> tuple[list[ScheduledRunSummary], list[SchedulerIssue]]:
     validate_executor(executor)
-    now = now or datetime.now(timezone.utc)
-    if now.tzinfo is None:
-        raise ValueError("now 必须带时区。")
+    now = utc_datetime(now) if now is not None else datetime.now(UTC)
     if parallelism is not None and parallelism < 1:
         raise ValueError("parallelism 必须大于 0。")
     with scheduler_session(
@@ -230,7 +226,7 @@ def scheduler_session(
             f"scheduler lease 已被 {lease.owner!r} 持有，过期时间 {lease.lease_expires_at}。"
         )
     heartbeat = _SchedulerHeartbeat(
-        store, owner, lease_seconds, datetime.now(timezone.utc)
+        store, owner, lease_seconds, datetime.now(UTC)
     )
     try:
         heartbeat.start()
@@ -327,7 +323,7 @@ class SchedulerCoordinator:
         ] = {}
         self.issues: list[SchedulerIssue] = []
 
-    def __enter__(self) -> SchedulerCoordinator:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
@@ -398,28 +394,22 @@ def _scan_scheduled_runs(
         return [], False
     run_ids = store.list_active_dag_runs(dag.dag_id)
     limit = dag.max_active_runs or 1
-    if len(run_ids) >= limit and store.count_active_dag_runs(
-        dag_id=dag.dag_id, include_backfill=False
-    ) >= limit:
+    available = limit - store.count_active_dag_runs(dag_id=dag.dag_id, include_backfill=False) if run_ids else limit
+    if available <= 0:
         return run_ids, False
-    intervals = scheduler_intervals(
-        dag,
-        now,
-        last_automated_date=store.latest_automated_logical_date(dag.dag_id),
+    intervals = iter_scheduler_intervals(
+        dag, now, last_automated_date=store.latest_automated_logical_date(dag.dag_id),
     )
-    backfilled = (
-        store.backfilled_logical_dates(
-            dag.dag_id, intervals[0].logical_date, intervals[-1].logical_date
-        )
-        if intervals
-        else set()
-    )
+    backfilled = None
     last_skipped = None
-    scanned_all = False
+    scanned = 0
     for interval in intervals:
+        scanned += 1
+        if backfilled is None:
+            backfilled = store.backfilled_logical_dates(dag.dag_id, interval.logical_date, now, limit=MAX_CATCHUP_PER_SCAN)
         if not runner.should_continue():
             break
-        if interval.logical_date.astimezone(timezone.utc).isoformat() in backfilled:
+        if interval.logical_timestamp in backfilled:
             last_skipped = interval.logical_date
             continue
         try:
@@ -434,15 +424,16 @@ def _scan_scheduled_runs(
         except (DagPaused, DagRunCapacityError):
             break
         last_skipped = None
-    else:
-        scanned_all = True
+        available -= 1
+        if available == 0:
+            break
     if last_skipped is not None and runner.should_continue():
         if not dag_source_is_current(dag, source.file_path):
             raise DagSourceChanged("推进调度游标前 DAG 源码或本地依赖已改变，请重新加载。")
         store.advance_schedule_cursor(
             dag.dag_id, last_skipped, scheduler_fence=runner.scheduler_fence
         )
-    return run_ids, scanned_all and len(intervals) == MAX_CATCHUP_PER_SCAN
+    return run_ids, scanned == MAX_CATCHUP_PER_SCAN
 
 
 def _run_scheduler_source_once(
@@ -526,7 +517,7 @@ def run_scheduler_loop(
                 source = DagSource(
                     dag_id=dag.dag_id, file_path=Path(file_path).resolve(), dag=dag
                 )
-                coordinator.submit([source], datetime.now(timezone.utc))
+                coordinator.submit([source], datetime.now(UTC))
                 loops += 1
                 if max_loops is not None and loops >= max_loops:
                     summaries, issues = coordinator.collect(wait=True)
@@ -562,7 +553,6 @@ def create_backfill(
         dag.schedule,
         start_date,
         end_date,
-        dag_timezone(dag),
         anchor=dag.start_date,
         start_bound=dag.start_date,
         end_bound=dag.end_date,
@@ -681,7 +671,7 @@ class _SchedulerHeartbeat:
         self.owner = owner
         self.lease_seconds = lease_seconds
         self.started = time.monotonic()
-        self.fence = SchedulerFence(owner, now, self.started)
+        self.fence = SchedulerFence(owner, timestamp_us(now), self.started)
         self.lost = threading.Event()
         self._stopping = threading.Event()
         self._ready = threading.Event()

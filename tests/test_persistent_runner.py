@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from easyflow._internal.dag_parser import load_dag_from_file
 from easyflow._internal.persistent_runner import PersistentDagRunner
@@ -39,7 +39,7 @@ with DAG("persisted", schedule="@daily") as dag:
     run_id = runner.create_manual_run(
         dag,
         file_path=dag_file,
-        logical_date=datetime(2026, 7, 6, tzinfo=timezone.utc),
+        logical_date=datetime(2026, 7, 6, tzinfo=UTC),
         run_id="manual__test",
     )
 
@@ -53,7 +53,8 @@ with DAG("persisted", schedule="@daily") as dag:
     assert store.pull_xcom("persisted", run_id, "transform", "return_value") == 42
     log_path = store.latest_task_log_path("persisted", run_id, "transform")
     assert log_path is not None
-    assert "transform-log" in open(log_path, encoding="utf-8").read()
+    with open(log_path, encoding="utf-8") as log_file:
+        assert "transform-log" in log_file.read()
 
 
 def test_persistent_runner_does_not_rerun_successful_existing_run(tmp_path) -> None:
@@ -83,7 +84,7 @@ with DAG("skip_success") as dag:
     run_id = runner.create_manual_run(
         dag,
         file_path=dag_file,
-        logical_date=datetime(2026, 7, 6, tzinfo=timezone.utc),
+        logical_date=datetime(2026, 7, 6, tzinfo=UTC),
         run_id="manual__once",
     )
     assert runner.run_existing(dag, run_id=run_id).state == DagRunState.SUCCESS
@@ -113,7 +114,7 @@ with DAG("bad") as dag:
     run_id = runner.create_manual_run(
         dag,
         file_path=dag_file,
-        logical_date=datetime(2026, 7, 6, tzinfo=timezone.utc),
+        logical_date=datetime(2026, 7, 6, tzinfo=UTC),
         run_id="manual__bad",
     )
 

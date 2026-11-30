@@ -1,7 +1,7 @@
 """手动触发：运行一个最简单的 Python 任务。"""
 
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 if os.environ.get("EASYFLOW_EXAMPLE_ENGINE") == "airflow":
     from airflow.sdk import DAG, task
@@ -12,7 +12,7 @@ else:
 with DAG(
     "example_manual_hello",
     schedule=None,
-    start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    start_date=datetime(2026, 1, 1, tzinfo=UTC),
     catchup=False,
     tags=["example", "basic"],
 ) as dag:

@@ -1,7 +1,7 @@
 """运行参数：从默认 params 和手动触发参数中读取任务输入。"""
 
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 if os.environ.get("EASYFLOW_EXAMPLE_ENGINE") == "airflow":
     from airflow.sdk import DAG, get_current_context, task
@@ -12,7 +12,7 @@ else:
 with DAG(
     "example_runtime_params",
     schedule=None,
-    start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    start_date=datetime(2026, 1, 1, tzinfo=UTC),
     catchup=False,
     params={"symbol": "DEMO", "quantity": 2},
     tags=["example", "runtime"],

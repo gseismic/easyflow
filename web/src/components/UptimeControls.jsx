@@ -45,7 +45,7 @@ export default function UptimeControls({ day, onChange, period = "day", onPeriod
         <button className="button subtle small" disabled={isCurrent} onClick={() => onChange(today)}>{labels.current}</button>
         {period !== "day" && <span className="uptime-range" aria-label="显示日期范围">{periodRange(day, period)}</span>}
         </div>}
-        {recent && range?.start_at && range?.end_at && <span className="uptime-range" aria-label="显示时间范围">{uptimeRangeLabel(range.start_at, range.end_at)}</span>}
+        {recent && range?.start_at != null && range?.end_at != null && <span className="uptime-range" aria-label="显示时间范围">{uptimeRangeLabel(range.start_at, range.end_at)}</span>}
       </div>
       <span className="uptime-resolution">{dailyUptime(period) ? "1 天 / 格" : "30 分钟 / 格"} · 本地时间</span>
       <details className="uptime-help">

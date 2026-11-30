@@ -11,7 +11,7 @@ from easyflow.sdk._compat import OPERATOR_UNSUPPORTED_KWARGS, reject_kwargs
 from easyflow.sdk.states import TriggerRule
 
 
-def _as_operator(value: Any) -> "BaseOperator":
+def _as_operator(value: Any) -> BaseOperator:
     from easyflow.sdk.xcom import XComArg
 
     if isinstance(value, XComArg):
@@ -136,7 +136,7 @@ class BaseOperator:
         other_operator = _as_operator(other)
         other_operator.set_downstream(self)
 
-    def _ensure_same_dag_or_bind(self, other: "BaseOperator") -> None:
+    def _ensure_same_dag_or_bind(self, other: BaseOperator) -> None:
         if self.dag is not None and other.dag is not None and self.dag is not other.dag:
             raise ValueError(
                 f"不能在不同 DAG 的任务之间建立依赖：{self.dag_id} 与 {other.dag_id}。"
@@ -154,11 +154,11 @@ class BaseOperator:
         self.set_upstream(other)
         return other
 
-    def __rrshift__(self, other: Any) -> "BaseOperator":
+    def __rrshift__(self, other: Any) -> BaseOperator:
         self.set_upstream(other)
         return self
 
-    def __rlshift__(self, other: Any) -> "BaseOperator":
+    def __rlshift__(self, other: Any) -> BaseOperator:
         self.set_downstream(other)
         return self
 

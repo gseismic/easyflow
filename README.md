@@ -104,7 +104,7 @@ with DAG("example", schedule="@daily") as dag:
 uv run easyflow dags list --dags-folder examples
 uv run easyflow dags test example_taskflow_etl --file examples/002_basic_taskflow_etl.py
 
-# 手动触发量化示例会写入本地文件；可通过 --logical-date 指定带时区的 ISO 时间
+# 手动触发量化示例会写入本地文件。--logical-date 支持 Unix 微秒或带偏移的 ISO 时间
 uv run easyflow dags trigger quant_daily_prices --file examples/501_quant_daily_prices.py
 
 # 单独运行 scheduler；--parallelism 是此状态库的实例级任务上限
@@ -127,22 +127,24 @@ uv run easyflow tasks clear quant_daily_prices --run-id RUN_ID --task-id TASK_ID
 
 DAG 暂停状态会持久化。暂停时仍可以创建手动运行，运行排队等待恢复，已运行任务允许完成。Web 创建或清理运行后由 scheduler 继续执行，scheduler 不在线时界面会提示。Web 和 CLI 仅对能够确认与当前 DAG 源码和本地依赖匹配的运行开放清理。CLI 使用状态库最近记录的 DAG 文件路径。预览和实际清理都会校验定义。同次运行有任务正在执行或仍可派发时，清理请求会被拒绝以保留任务可能读取的结果。相关任务完成后可重新预览。`dags trigger` 命令同步等待执行，暂停时返回排队状态及非零退出码。
 
-交互运行时使用 `Ctrl+C`（`SIGINT`）会停止 Web 自行启动的 scheduler；正在执行的本地任务可能中断，重启后按租约与重试策略恢复。向 Web 进程发送 `SIGTERM` 可能留下仍在运行的 scheduler，详见 [已知问题](docs/known-issues/KI-20261108-1718-001-web-sigterm-orphan-scheduler.md)。已单独启动、由 Web 复用的 scheduler 不受 Web 停止控制。
+Web 收到 `Ctrl+C`（`SIGINT`）或 `SIGTERM` 后会停止自己启动的 scheduler。正在执行的本地任务可能中断，重启后按租约与重试策略恢复。独立启动的 scheduler 由其启动者管理。
 
-回补支持 `none`、`failed`、`completed` 重处理策略和 `--max-active-runs`。回补并发上限独立于 DAG 普通运行的 `max_active_runs`，并受实例任务并发上限约束。默认一次执行一个运行。Web 预览和 CLI `--dry-run` 单次最多预览 1000 个区间，超出时请分段预览。实际创建按批处理。日期输入按 DAG 时区覆盖开始至结束的整日。高频任务可在 Web 切换“精确时间”，按浏览器本地时区输入，或在 CLI 的 `--start-date`、`--end-date` 传入带时区的 ISO 时间（例如 `2026-07-01T00:00:00+08:00` 至 `2026-07-01T00:09:00+08:00`）。精确时间包含起止时刻，预览与实际创建使用相同范围。预览反映查询时的状态，实际创建时会重新检查。回补中途停止时，命令报告已创建但未完成的数量和本次尚未检查的逻辑日期范围。已创建的运行可由 scheduler 继续，可使用新回补处理剩余范围。
+回补支持 `none`、`failed`、`completed` 重处理策略和 `--max-active-runs`。回补并发上限独立于 DAG 普通运行的 `max_active_runs`，并受实例任务并发上限约束。默认一次执行一个运行。Web 预览和 CLI `--dry-run` 单次最多预览 1000 个区间，超出时请分段预览。实际创建按批处理。CLI 的纯日期输入按 UTC 覆盖起止整日。Web 的整日选区由浏览器按本地午夜转换为微秒时间戳。高频任务可在 Web 切换“精确时间”，按浏览器本地时区输入，或在 CLI 的 `--start-date`、`--end-date` 传入 Unix 微秒时间戳或带偏移的 ISO 时间（例如 `2026-07-01T00:00:00+08:00` 至 `2026-07-01T00:09:00+08:00`）。精确时间包含起止时刻，预览与实际创建使用相同范围。预览反映查询时的状态，实际创建时会重新检查。回补中途停止时，命令报告已创建但未完成的数量和本次尚未检查的逻辑日期范围。已创建的运行可由 scheduler 继续，可使用新回补处理剩余范围。
 
 已回补的逻辑日期不会再创建同日 scheduled 运行；未来日期的回补不会提前推进定时调度游标。
 
 ## 时间和可靠性边界
 
 - 默认定时语义对齐 Airflow 3.2 的 trigger timetable：cron 与 `timedelta` 的 `logical_date`、`data_interval_start`、`data_interval_end` 均为触发时刻。cron 对齐时钟刻度；`timedelta` 的首次运行由开始时间或当前时刻决定。需要处理前一日数据时，应按业务规则明确计算窗口。示例 `501_quant_daily_prices.py` 演示了这一方式。
-- 调度使用 DAG `start_date` 的时区，未设置时使用 UTC。动态时区必须能通过 IANA 名称还原，也可使用固定 UTC 偏移。`catchup=True` 补齐错过的计划时间，`catchup=False` 跳过中间时间。当前手动运行默认以当前 UTC 时刻作为 `logical_date`，Airflow 中空 `logical_date` 的部分场景超出当前支持范围。
+- 所有绝对时刻在状态库和 HTTP API 中使用有符号的 Unix 整数微秒。SDK 的 `start_date`、`end_date`、`DAG.test(logical_date=...)` 和 CLI 支持微秒时间戳，也接受带偏移的时间作为输入。任务上下文的 `logical_timestamp` 为整数，Airflow 兼容字段 `logical_date`、`ds`、`ts` 和数据区间由同一时刻按 UTC 派生。重试间隔和超时保持原来的时长单位。
+- cron 和日、周、月边界固定采用 UTC。例如北京时间工作日 09:00 对应 `0 1 * * 1-5`。本地时区和夏令时由客户端在输入、展示和选取统计日期时处理。周、月统计接口接受 `day_boundaries` 微秒数组，相邻边界构成左闭右开区间。回补的精确起止均包含端点。
+- `catchup=True` 补齐错过的计划时刻，`catchup=False` 跳过中间时刻。首次发现目录或文件变化时，调度器等待本轮待解析文件完成再派发，避免同名 DAG 抢先运行。
 - 支持 `@once`、常见 cron preset、5 字段 cron 和 `timedelta`；不支持秒字段或年份字段。默认 DAG 活跃运行上限为 1，与 Airflow 的部署默认值可能不同。
-- DAG 文件在独立子进程解析。常驻模式逐文件异步发现，单个缓慢文件不会阻止其他文件；文件代码仍有本机进程权限，不是不可信代码沙箱。跨文件重复 DAG ID 在相关文件都解析后才能识别，已执行的运行无法撤回；部署前可用 `dags list` 检查解析错误和重复 ID。
+- DAG 文件在独立子进程中按本机权限解析。Web 可先展示已经发现的工作流，提交运行和清理操作会等待本轮待解析文件完成。可用 `dags list` 检查解析错误和跨文件重复的 DAG ID。
 - DAG 定义可直接导入同目录的 Python 模块。创建运行和启动任务前校验 DAG 文件与实际读取的本地 Python 依赖，包括符号链接的目标。此前通过符号链接加载依赖所创建的运行可能需要用当前定义重新建单。运行期动态导入、第三方库、环境变量和外部文件仍依赖执行环境。旧运行的定义指纹不匹配时，可用当前定义创建新运行。
 - `@dag` 工厂、`PythonOperator` 和 `@task` 的可调用对象须同步完成。异步函数及返回异步结果的调用会报告错误。
 - 租约和重试提供故障恢复，不保证外部副作用 exactly-once。LocalExecutor 仅支持本机进程；Web 提供固定的管理员与只读角色，不支持分布式执行、动态任务映射或完整 Airflow Provider/REST/CLI。
-- 当前处于开发阶段，不承诺旧版 easyflow 数据库和时间行为的兼容或自动迁移。升级前请自行备份已有数据库。
+- 0.1.4 会在首次打开旧库时事务性迁移时间列。升级时先停止共享该库的旧版 Web、调度器和执行器，备份 SQLite 数据库，再启动新版。既有运行 ID、日志关联、微秒精度和有效会话保留，新自动 ID 采用微秒后缀。回退使用升级前的程序和备份。既有非 UTC cron 需换算为预期的 UTC 表达式，按 `ds` 分区的任务也需核对 UTC 跨日边界。
 
 ## 开发与验证
 

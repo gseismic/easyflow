@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 
 if os.environ.get("EASYFLOW_EXAMPLE_ENGINE") == "airflow":
@@ -15,7 +15,7 @@ else:
 with DAG(
     "quant_daily_prices",
     schedule="@daily",
-    start_date=datetime(2026, 11, 8, 8, tzinfo=timezone.utc),
+    start_date=datetime(2026, 11, 8, 8, tzinfo=UTC),
     catchup=False,
     params={"symbol": "DEMO", "data_root": "./data/prices"},
     tags=["project:quant", "daily", "prices"],
@@ -32,7 +32,7 @@ with DAG(
         logical_date = context.get("logical_date")
         if trade_date is not None:
             day = date.fromisoformat(str(trade_date))
-            interval_start = datetime.combine(day, time.min, tzinfo=timezone.utc)
+            interval_start = datetime.combine(day, time.min, tzinfo=UTC)
             interval_end = interval_start + timedelta(days=1)
         elif logical_date is not None:
             interval_end = logical_date

@@ -1,7 +1,7 @@
 """依赖关系：一个起点并行分发两个任务，再汇合到终点。"""
 
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 if os.environ.get("EASYFLOW_EXAMPLE_ENGINE") == "airflow":
     from airflow.providers.standard.operators.empty import EmptyOperator
@@ -14,7 +14,7 @@ else:
 with DAG(
     "example_fanout_fanin",
     schedule=None,
-    start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    start_date=datetime(2026, 1, 1, tzinfo=UTC),
     catchup=False,
     tags=["example", "dependency"],
 ) as dag:

@@ -3,13 +3,14 @@ from __future__ import annotations
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
 from easyflow._internal.dag_parser import DagDiscoveryResult, DagSource
+from easyflow._time import timestamp_us
 from easyflow.providers.standard.operators.empty import EmptyOperator
 from easyflow.sdk import DAG
 from easyflow.web.app import create_app
@@ -57,6 +58,7 @@ def login(client, username="reader", password="readonly-password"):
 def insert_run(
     connection, dag_id, run_id, state="success", queued="2026-01-01T00:00:00+00:00"
 ):
+    queued = timestamp_us(queued)
     connection.execute(
         "INSERT INTO dag_run (dag_id, run_id, run_type, logical_date, "
         "data_interval_start, data_interval_end, state, queued_at) "
@@ -139,7 +141,7 @@ def test_catalog_filters_status_and_permissions(tmp_path, monkeypatch):
 
 
 def test_workflow_search_and_pagination_cover_all_candidates(tmp_path, monkeypatch):
-    app, client, sources, add = setup_catalog(tmp_path, monkeypatch)
+    _, client, sources, add = setup_catalog(tmp_path, monkeypatch)
     for index in range(180):
         add(f"z_bulk_{index:03d}", ["project:bulk", "daily", "archive"])
     login(client)
@@ -398,7 +400,7 @@ def test_workflow_page_reads_state_without_reinitializing_database(
     dag = DAG(
         "once_flow",
         schedule="@once",
-        start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        start_date=datetime(2026, 1, 1, tzinfo=UTC),
         auto_register=False,
     )
     sources.append(DagSource(dag.dag_id, tmp_path / "once.py", dag))

@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from easyflow._internal.persistent_runner import PersistentDagRunner
 from easyflow._internal.dag_parser import discover_dag_sources, inspect_dags_from_file
+from easyflow._internal.persistent_runner import PersistentDagRunner
 from easyflow._internal.state_store import SQLiteStateStore
 from easyflow.providers.standard.operators.bash import BashOperator
 from easyflow.providers.standard.operators.empty import EmptyOperator
@@ -13,8 +13,7 @@ from easyflow.providers.standard.operators.python import PythonOperator
 from easyflow.sdk import DAG, UnsupportedFeatureError, task
 from easyflow.sdk.states import TriggerRule
 
-
-NOW = datetime(2026, 7, 6, tzinfo=timezone.utc)
+NOW = datetime(2026, 7, 6, tzinfo=UTC)
 
 
 def test_operator_default_args_are_inherited_and_explicit_values_win() -> None:

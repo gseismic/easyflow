@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -17,6 +17,7 @@ from easyflow._internal import local_executor
 from easyflow._internal.dag_parser import load_dag_from_file, load_dag_snapshot
 from easyflow._internal.persistent_runner import PersistentDagRunner
 from easyflow._internal.state_store import SQLiteStateStore
+from easyflow._time import timestamp_us, utc_datetime
 from easyflow.cli import main
 from easyflow.operators import EmptyOperator
 from easyflow.sdk import DAG
@@ -133,8 +134,8 @@ with DAG('bash_retry', default_args={{'retries': 1, 'retry_delay': timedelta(sec
             "SELECT state, error_code, started_at, ended_at FROM task_try ORDER BY try_number"
         ).fetchall()
     assert [attempt[:2] for attempt in attempts] == [("failed", "TASK_PROCESS_LOST"), ("success", None)]
-    first_failure = datetime.fromisoformat(attempts[0][3])
-    second_start = datetime.fromisoformat(attempts[1][2])
+    first_failure = utc_datetime(attempts[0][3])
+    second_start = utc_datetime(attempts[1][2])
     assert second_start - first_failure >= timedelta(milliseconds=200)
     assert dag.get_task("work").retry_delay == timedelta(seconds=1)
     assert dag.get_task("work").max_retry_delay == timedelta(milliseconds=200)
@@ -154,7 +155,7 @@ def test_full_local_executor_does_not_write_already_queued_tasks(tmp_path, monke
     with sqlite3.connect(store.path) as connection:
         connection.execute(
             "UPDATE task_instance SET state = 'queued', queued_at = ? WHERE state IS NULL",
-            (now.isoformat(),),
+            (timestamp_us(now),),
         )
     statements = []
     connect = store._connect
@@ -270,7 +271,7 @@ def _successful_windows(store, run_id):
         ).fetchall()
     assert [row[0] for row in rows] == ["a", "b"]
     return [
-        (datetime.fromisoformat(started), datetime.fromisoformat(ended))
+        (utc_datetime(started), utc_datetime(ended))
         for _, started, ended in rows
     ]
 
@@ -361,7 +362,7 @@ with DAG("limited", max_active_tasks=1) as dag:
     run_id = runner.create_manual_run(
         dag,
         file_path=dag_file,
-        logical_date=datetime(2026, 7, 6, tzinfo=timezone.utc),
+        logical_date=datetime(2026, 7, 6, tzinfo=UTC),
         run_id="manual__limited",
     )
 
@@ -402,7 +403,7 @@ with DAG("xcom_local") as dag:
     run_id = runner.create_manual_run(
         dag,
         file_path=dag_file,
-        logical_date=datetime(2026, 7, 6, tzinfo=timezone.utc),
+        logical_date=datetime(2026, 7, 6, tzinfo=UTC),
         run_id="manual__xcom",
     )
 
@@ -439,7 +440,7 @@ with DAG("fail_local") as dag:
     run_id = runner.create_manual_run(
         dag,
         file_path=dag_file,
-        logical_date=datetime(2026, 7, 6, tzinfo=timezone.utc),
+        logical_date=datetime(2026, 7, 6, tzinfo=UTC),
         run_id="manual__fail",
     )
 

@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ import pytest
 from easyflow._internal.dag_parser import load_dag_from_file, load_dags_from_file
 from easyflow._internal.persistent_runner import PersistentDagRunner
 from easyflow._internal.state_store import SQLiteStateStore, task_retry_settings
+from easyflow._time import timestamp_us, utc_datetime
 from easyflow.cli import main
 from easyflow.providers.standard.operators.bash import BashOperator
 from easyflow.providers.standard.operators.empty import EmptyOperator
@@ -19,7 +21,6 @@ from easyflow.providers.standard.operators.python import PythonOperator
 from easyflow.sdk import DAG, TriggerRule, task
 from easyflow.sdk.states import DagRunState, TaskInstanceState
 
-UTC = timezone.utc
 NOW = datetime(2026, 7, 6, tzinfo=UTC)
 
 
@@ -42,7 +43,7 @@ def test_retry_delay_backoff_and_clear_resets_budget(tmp_path):
     assert runner.run_existing(dag, run_id=run).state.value == "failed"
     with sqlite3.connect(store.path) as db:
         starts = [
-            datetime.fromisoformat(row[0])
+            utc_datetime(row[0])
             for row in db.execute("SELECT started_at FROM task_try ORDER BY try_number")
         ]
     assert len(starts) == 3
@@ -78,7 +79,7 @@ def test_retry_at_is_persisted_and_enforced(tmp_path):
         retries=1,
         retry_delay=timedelta(seconds=30),
     )
-    assert store.task_retry_at("retry_at", run, "work") > datetime.now(UTC)
+    assert store.task_retry_at("retry_at", run, "work") > timestamp_us(datetime.now(UTC))
     assert store.start_task_try("retry_at", run, "work") is None
 
 
@@ -110,7 +111,7 @@ def test_clear_rechecks_under_write_lock_and_preserves_xcom(tmp_path):
         db.execute("BEGIN IMMEDIATE")
         db.execute(
             "INSERT INTO xcom(dag_id,run_id,task_id,map_index,key,value_json,created_at) VALUES ('clear', ?, 'work', -1, 'k', '1', ?)",
-            (run, datetime.now(UTC).isoformat()),
+            (run, timestamp_us(datetime.now(UTC))),
         )
         db.execute(
             "UPDATE task_instance SET state='running' WHERE dag_id='clear' AND run_id=?",
@@ -247,9 +248,8 @@ def test_bash_explicit_empty_env_and_bash_syntax(monkeypatch):
 
 def test_explicit_dag_must_match_context():
     other = DAG("other")
-    with DAG("outer"):
-        with pytest.raises(ValueError, match="context"):
-            EmptyOperator(task_id="wrong", dag=other)
+    with DAG("outer"), pytest.raises(ValueError, match="context"):
+        EmptyOperator(task_id="wrong", dag=other)
     assert other.tasks == []
 
 
@@ -373,15 +373,25 @@ def test_clear_reactivation_respects_capacity_and_finish_rechecks_state(tmp_path
     assert store.get_task_state(dag.dag_id, second, "work") is None
 
 
-def test_existing_database_upgrades_with_utc_fallback(tmp_path, capsys):
+@pytest.fixture
+def legacy_schema():
     from easyflow._internal.state_store import SCHEMA
 
+    # 旧库中的时刻列是 TEXT，状态值、计数、配置和外键类型保持原定义。
+    return re.sub(
+        r"\b(\w+_at|(?:\w+_)?logical_date|data_interval_start|data_interval_end|start_date|end_date) INTEGER\b",
+        r"\1 TEXT",
+        SCHEMA,
+    )
+
+
+def test_existing_database_upgrades_with_utc_fallback(tmp_path, capsys, legacy_schema):
     path = tmp_path / "legacy.db"
     old_log = tmp_path / "legacy-run" / "1.log"
     old_log.parent.mkdir()
     old_log.write_text("旧日志内容\n")
     with sqlite3.connect(path) as db:
-        db.executescript(SCHEMA)
+        db.executescript(legacy_schema)
         db.execute(
             "INSERT INTO dag_definition(dag_id, definition_hash, parsed_at) VALUES ('legacy', 'old', ?)",
             (NOW.isoformat(),),
@@ -400,7 +410,7 @@ def test_existing_database_upgrades_with_utc_fallback(tmp_path, capsys):
     with DAG("legacy") as dag:
         EmptyOperator(task_id="work")
     store = SQLiteStateStore(f"sqlite:///{path}")
-    assert store.get_dag_run("legacy", "r").logical_timezone is None
+    assert store.get_dag_run("legacy", "r").logical_date == timestamp_us(NOW)
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT retry_base FROM task_instance").fetchone()[0] == 1
     assert (
@@ -433,14 +443,12 @@ def test_existing_database_upgrades_with_utc_fallback(tmp_path, capsys):
         }
 
 
-def test_upgrade_recovers_retry_baseline_from_clear_audit(tmp_path):
+def test_upgrade_recovers_retry_baseline_from_clear_audit(tmp_path, legacy_schema):
     import json
-
-    from easyflow._internal.state_store import SCHEMA
 
     path = tmp_path / "legacy_retry.db"
     with sqlite3.connect(path) as db:
-        db.executescript(SCHEMA)
+        db.executescript(legacy_schema)
         db.execute(
             "INSERT INTO dag_definition(dag_id,definition_hash,parsed_at) VALUES ('old_retry','old',?)",
             (NOW.isoformat(),),
@@ -461,7 +469,7 @@ def test_upgrade_recovers_retry_baseline_from_clear_audit(tmp_path):
             "INSERT INTO audit_log(action,dag_id,run_id,payload_json,created_at) VALUES ('tasks_clear','old_retry','r',?,?)",
             (
                 json.dumps({"task_ids": ["work"]}),
-                (NOW + timedelta(minutes=3)).isoformat(),
+                "2026-07-06T08:03:00+08:00",
             ),
         )
 

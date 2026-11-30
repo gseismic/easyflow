@@ -1,3 +1,4 @@
+import { displayDate } from "../time";
 import { useEffect, useRef, useState } from "react";
 import { formatTime } from "./Status";
 
@@ -94,7 +95,7 @@ export default function WorkflowFilters({
   const labelFor = (label, kind, project = "") => `${label} · ${countFor(kind, project)} ${unit}`;
   const projectCount = ready ? groups.filter((group) => group.project_kind === "project").length : "…";
   const calculatedAt = facets.data?.calculated_at;
-  const calculatedDate = new Date(calculatedAt || "");
+  const calculatedDate = displayDate(calculatedAt ?? "");
   const shortTime = Number.isNaN(calculatedDate.valueOf()) ? "—" :
     calculatedDate.toLocaleTimeString("zh-CN", { hour12: false });
   const statusText = facets.error || catalog.error

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import inspect
+from collections.abc import Callable
 from dataclasses import dataclass, replace
-from typing import Any, Callable
+from typing import Any
 
 from easyflow.providers.standard.operators.python import PythonOperator
 from easyflow.sdk.dag import current_dag
@@ -36,7 +37,7 @@ class TaskDecorator:
         )
         return XComArg(operator)
 
-    def override(self, **kwargs: Any) -> "TaskDecorator":
+    def override(self, **kwargs: Any) -> TaskDecorator:
         merged = dict(self.operator_kwargs)
         merged.update(kwargs)
         return replace(self, operator_kwargs=merged)

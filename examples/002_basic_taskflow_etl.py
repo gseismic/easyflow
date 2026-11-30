@@ -1,7 +1,7 @@
 """TaskFlow：提取、转换、加载，任务返回值自动建立依赖。"""
 
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 if os.environ.get("EASYFLOW_EXAMPLE_ENGINE") == "airflow":
     from airflow.sdk import dag, task
@@ -12,7 +12,7 @@ else:
 @dag(
     dag_id="example_taskflow_etl",
     schedule=None,
-    start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    start_date=datetime(2026, 1, 1, tzinfo=UTC),
     catchup=False,
     tags=["project:analytics", "example", "basic", "orders"],
 )

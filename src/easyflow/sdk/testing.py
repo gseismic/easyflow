@@ -4,11 +4,12 @@ import copy
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 from jinja2 import Environment, StrictUndefined, TemplateError
 
+from easyflow._time import timestamp_us
 from easyflow.sdk.context import DagRunContext, TaskInstanceContext, set_current_context
 from easyflow.sdk.dag import DAG, DagTestResult
 from easyflow.sdk.exceptions import (
@@ -75,7 +76,7 @@ def run_dag_in_process(
     logical_date: datetime,
     run_conf: dict[str, Any],
 ) -> DagTestResult:
-    run_id = f"test__{logical_date.astimezone(timezone.utc).isoformat()}"
+    run_id = f"test__{timestamp_us(logical_date)}"
     xcom_store = InMemoryXComStore({})
     task_states: dict[str, TaskInstanceState | None] = {
         task.task_id: None for task in dag.tasks
@@ -214,7 +215,7 @@ def _run_task_with_retries(
         except AirflowSkipException:
             xcom_store.clear_task(task.task_id)
             return TaskInstanceState.SKIPPED
-        except (Exception, SystemExit) as exc:
+        except (Exception, SystemExit) as exc:  # noqa: BLE001 - 任务异常通过重试和运行状态报告。
             xcom_store.clear_task(task.task_id)
             last_error = exc
             if try_numbers[task.task_id] <= retries:
@@ -291,6 +292,7 @@ def _build_context(
         "logical_date": logical_date,
         "data_interval_start": data_interval_start,
         "data_interval_end": data_interval_end,
+        "logical_timestamp": timestamp_us(logical_date),
         "ds": logical_date.date().isoformat(),
         "ts": logical_date.isoformat(),
         "params": params,

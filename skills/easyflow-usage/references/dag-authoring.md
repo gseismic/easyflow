@@ -1,6 +1,7 @@
 # DAG 编写进阶
 
 > 创建时间：2026-11-09 01:29 Asia/Shanghai；更新时间：2026-11-10 04:36 Asia/Shanghai。创建和更新模型：Codex，基于 GPT-6；环境未提供完整模型 ID。创建基准为提交 `d4778622be685143381220ed86a5917b84e282fc`；本次整理依据提交 `6fc1614feae89124a5040f22dbd1b41b791bbaa6` 的 easyflow 0.1.0 源码。
+> 2026-11-30 17:49（Asia/Shanghai），gpt-6.2-astra 根据 EasyFlow 0.1.4 的核心修复与时间戳迁移更新。
 
 首次编写、运行 DAG 及基本依赖和返回值，先看[使用教程](quickstart.md)。本文补充其他 DAG 写法和任务配置。
 
@@ -26,7 +27,7 @@ workflow = factory()
 
 同一 DAG 的任务 ID 不得冲突。重复调用同一个 TaskFlow 任务会自动生成 `task__1` 等后缀；可用 `task_function.override(task_id="new_id")(...)` 指定名称。
 
-`schedule` 支持 `None`、`@once`、`@hourly`、`@daily`、`@weekly`、`@monthly`、`@yearly`、五字段 cron 和正的 `datetime.timedelta`，不支持 cron 秒或年份字段。`start_date`、`end_date` 如有指定，必须带时区，且开始早于结束。
+`schedule` 支持 `None`、`@once`、`@hourly`、`@daily`、`@weekly`、`@monthly`、`@yearly`、五字段 cron 和正的 `datetime.timedelta`，不支持 cron 秒或年份字段。调度规则按 UTC 解释。`start_date`、`end_date` 可使用 Unix 微秒或带偏移的 `datetime`，同时指定时开始须早于结束。任务上下文提供整数 `logical_timestamp` 和 UTC 兼容字段。
 
 DAG 还支持 `max_active_tasks` 和 `max_active_runs`。默认 DAG 活跃运行上限是 1；它与整个状态库的任务并发上限是不同约束。
 
@@ -68,6 +69,6 @@ with DAG("operator_example", schedule=None) as workflow:
 
 ## 重试和限制
 
-除[教程中的默认重试参数](quickstart.md#配置任务重试)外，还支持 `retry_exponential_backoff`、`max_retry_delay`、`depends_on_past` 等；内存 `DAG.test()` 不能验证跨运行的 `depends_on_past`。例如 `workflow.test(logical_date=aware_datetime, run_conf={"name": "Ada"})` 返回的结果对象有 `success`、`task_states`、`task_results`、`try_numbers`，其中 `aware_datetime` 须为带时区的 `datetime`。
+除[教程中的默认重试参数](quickstart.md#配置任务重试)外，还支持 `retry_exponential_backoff`、`max_retry_delay`、`depends_on_past` 等；内存 `DAG.test()` 不能验证跨运行的 `depends_on_past`。例如 `workflow.test(logical_date=timestamp_us, run_conf={"name": "Ada"})` 返回的结果对象有 `success`、`task_states`、`task_results`、`try_numbers`，其中 `timestamp_us` 是 Unix 整数微秒，也可传入带偏移的 `datetime`。
 
 不要使用未经核实的 Airflow 特性：动态任务映射、完整 Provider、`execution_timeout`、任务组、pool、callback 和自定义 timetable 等当前不受支持；不支持的公开参数会报错。要确认具体构造参数及兼容行为，可查看所用版本的源码和测试；如果有 easyflow 源码仓库，可检查仓库根目录的 `src/easyflow/sdk/dag.py`、`src/easyflow/sdk/operators/base.py` 和 `src/easyflow/sdk/_compat.py`。

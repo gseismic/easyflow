@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -27,7 +27,7 @@ with DAG("lease_job", schedule="@daily", start_date=datetime(2026, 7, 1, tzinfo=
         encoding="utf-8",
     )
     store = SQLiteStateStore(f"sqlite:///{tmp_path / 'easyflow.db'}")
-    now = datetime(2026, 7, 8, 12, tzinfo=timezone.utc)
+    now = datetime(2026, 7, 8, 12, tzinfo=UTC)
     assert store.acquire_scheduler_lease(owner="other", lease_seconds=30).acquired
     with pytest.raises(RuntimeError, match="scheduler lease"):
         run_scheduler_once(
@@ -43,7 +43,7 @@ with DAG("lease_job", schedule="@daily", start_date=datetime(2026, 7, 1, tzinfo=
     assert store.acquire_scheduler_lease(
         owner="other",
         lease_seconds=30,
-        now=datetime.now(timezone.utc) - timedelta(seconds=31),
+        now=datetime.now(UTC) - timedelta(seconds=31),
     ).acquired
     result = run_scheduler_once(
         dag_id="lease_job",
@@ -80,7 +80,7 @@ with DAG("hash_job") as dag:
     run_id = runner.create_manual_run(
         dag,
         file_path=dag_file,
-        logical_date=datetime(2026, 7, 6, tzinfo=timezone.utc),
+        logical_date=datetime(2026, 7, 6, tzinfo=UTC),
         run_id="manual__hash",
     )
     dag_file.write_text(
@@ -237,7 +237,7 @@ with DAG("refuse") as dag:
     run_id = runner.create_manual_run(
         dag,
         file_path=dag_file,
-        logical_date=datetime(2026, 7, 6, tzinfo=timezone.utc),
+        logical_date=datetime(2026, 7, 6, tzinfo=UTC),
         run_id="manual__refuse",
     )
     assert (

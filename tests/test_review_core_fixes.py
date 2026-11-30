@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -15,13 +15,12 @@ from easyflow._internal.scheduler import (
 )
 from easyflow._internal.schedules import interval_for_logical_date
 from easyflow._internal.state_store import SQLiteStateStore
+from easyflow._time import timestamp_us, utc_datetime
 from easyflow.cli import main
 from easyflow.providers.standard.operators.empty import EmptyOperator
 from easyflow.sdk import DAG
 from easyflow.sdk.states import TaskInstanceState
 from easyflow.web.service import WebService
-
-UTC = timezone.utc
 
 
 def test_future_backfill_does_not_advance_scheduled_cursor(tmp_path):
@@ -64,7 +63,7 @@ def test_future_backfill_does_not_advance_scheduled_cursor(tmp_path):
             "SELECT logical_date FROM dag_run WHERE run_type = 'scheduled' "
             "ORDER BY logical_date"
         ).fetchall()
-    assert [row[0][:10] for row in scheduled] == [
+    assert [utc_datetime(row[0]).date().isoformat() for row in scheduled] == [
         "2026-07-01",
         "2026-07-02",
         "2026-07-03",
@@ -82,7 +81,7 @@ def test_future_backfill_does_not_advance_scheduled_cursor(tmp_path):
             "SELECT logical_date FROM dag_run WHERE run_type = 'scheduled' "
             "ORDER BY logical_date"
         ).fetchall()
-    assert [row[0][:10] for row in scheduled] == [
+    assert [utc_datetime(row[0]).date().isoformat() for row in scheduled] == [
         f"2026-07-{day:02d}" for day in range(1, 10)
     ]
     assert store.latest_automated_logical_date("daily") == datetime(
@@ -110,10 +109,10 @@ def test_scheduled_scan_passes_thousand_consecutive_backfilled_intervals(tmp_pat
             (
                 (
                     f"backfill-{index}",
-                    (start + timedelta(minutes=index)).isoformat(),
-                    (start + timedelta(minutes=index)).isoformat(),
-                    (start + timedelta(minutes=index)).isoformat(),
-                    start.isoformat(),
+                    timestamp_us(start + timedelta(minutes=index)),
+                    timestamp_us(start + timedelta(minutes=index)),
+                    timestamp_us(start + timedelta(minutes=index)),
+                    timestamp_us(start),
                 )
                 for index in range(1000)
             ),

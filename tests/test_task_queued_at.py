@@ -8,6 +8,7 @@ import pytest
 from easyflow._internal.dag_parser import load_dag_from_file
 from easyflow._internal.persistent_runner import PersistentDagRunner
 from easyflow._internal.state_store import DagPaused, SQLiteStateStore, TaskCapacityFull
+from easyflow._time import timestamp_us, utc_datetime
 from easyflow.providers.standard.operators.empty import EmptyOperator
 from easyflow.sdk import DAG
 from easyflow.sdk.states import TaskInstanceState
@@ -47,7 +48,7 @@ def test_queue_survives_capacity_wait_and_preserves_time(tmp_path):
     assert store.queue_task("queue", run_id, "work", now=start + timedelta(seconds=10))
     waiting = task_row(store, run_id)
     assert waiting["state"] == "queued"
-    assert waiting["queued_at"] == start.isoformat()
+    assert waiting["queued_at"] == timestamp_us(start)
     assert waiting["started_at"] is None
     store.commit_task_terminal(
         dag_id="queue", run_id=run_id, task_id="other", try_number=1, xcom_values={}
@@ -58,7 +59,7 @@ def test_queue_survives_capacity_wait_and_preserves_time(tmp_path):
     )
     running = task_row(store, run_id)
     assert running["queued_at"] == waiting["queued_at"]
-    assert datetime.fromisoformat(running["started_at"]) - start == timedelta(
+    assert utc_datetime(running["started_at"]) - start == timedelta(
         seconds=20
     )
     assert not store.queue_task("queue", run_id, "work")
@@ -79,14 +80,14 @@ def test_retry_requeues_only_when_due_and_clear_resets_time(tmp_path):
         retry_delay=timedelta(minutes=2),
     )
     retrying = task_row(store, run_id)
-    retry_at = datetime.fromisoformat(retrying["next_retry_at"])
+    retry_at = utc_datetime(retrying["next_retry_at"])
     assert not store.queue_task(
         "queue", run_id, "work", now=retry_at - timedelta(seconds=1)
     )
-    assert task_row(store, run_id)["queued_at"] == first.isoformat()
+    assert task_row(store, run_id)["queued_at"] == timestamp_us(first)
     assert store.queue_task("queue", run_id, "work", now=retry_at)
     queued = task_row(store, run_id)
-    assert queued["queued_at"] == retry_at.isoformat()
+    assert queued["queued_at"] == timestamp_us(retry_at)
     assert queued["started_at"] is None and queued["ended_at"] is None
     assert (
         store.start_task_try(
@@ -101,7 +102,7 @@ def test_retry_requeues_only_when_due_and_clear_resets_time(tmp_path):
     assert task_row(store, run_id)["queued_at"] is None
     cleared_at = retry_at + timedelta(minutes=5)
     assert store.queue_task("queue", run_id, "work", now=cleared_at)
-    assert task_row(store, run_id)["queued_at"] == cleared_at.isoformat()
+    assert task_row(store, run_id)["queued_at"] == timestamp_us(cleared_at)
 
 
 def test_direct_start_has_queue_time_and_pause_prevents_queue(tmp_path):

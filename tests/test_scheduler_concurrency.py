@@ -6,7 +6,7 @@ import signal
 import subprocess
 import sys
 import time
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
@@ -17,8 +17,7 @@ from easyflow._internal.state_store import SQLiteStateStore
 from easyflow.providers.standard.operators.empty import EmptyOperator
 from easyflow.sdk import DAG
 
-
-NOW = datetime(2026, 7, 8, tzinfo=timezone.utc)
+NOW = datetime(2026, 7, 8, tzinfo=UTC)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="使用 POSIX 控制台进程组")
@@ -71,7 +70,7 @@ def test_expired_task_from_removed_dag_does_not_block_global_capacity(tmp_path) 
         "removed",
         old_run,
         "abandoned",
-        now=datetime.now(timezone.utc) - timedelta(minutes=2),
+        now=datetime.now(UTC) - timedelta(minutes=2),
     )
     with DAG("new") as new:
         EmptyOperator(task_id="ready")

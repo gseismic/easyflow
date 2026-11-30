@@ -6,6 +6,7 @@ import pytest
 
 from easyflow._internal.persistent_runner import PersistentDagRunner
 from easyflow._internal.state_store import SQLiteStateStore
+from easyflow._time import timestamp_us, utc_datetime
 from easyflow.providers.standard.operators.empty import EmptyOperator
 from easyflow.sdk import DAG
 from easyflow.sdk.states import DagRunState
@@ -29,21 +30,21 @@ def test_recent_window_includes_last_night_and_clips_exact_edges(tmp_path):
                 "INSERT INTO dag_run (dag_id, run_id, run_type, logical_date, data_interval_start, data_interval_end, state, queued_at, end_date) VALUES ('demo', ?, 'manual', ?, ?, ?, 'failed', ?, ?)",
                 (
                     name,
-                    when.isoformat(),
-                    when.isoformat(),
-                    when.isoformat(),
-                    when.isoformat(),
-                    when.isoformat(),
+                    timestamp_us(when),
+                    timestamp_us(when),
+                    timestamp_us(when),
+                    timestamp_us(when),
+                    timestamp_us(when),
                 ),
             )
         connection.execute(
             "INSERT INTO dag_run (dag_id, run_id, run_type, logical_date, data_interval_start, data_interval_end, state, queued_at) VALUES ('demo', 'queued', 'manual', ?, ?, ?, 'queued', ?)",
-            (left.isoformat(), left.isoformat(), left.isoformat(), left.isoformat()),
+            (timestamp_us(left), timestamp_us(left), timestamp_us(left), timestamp_us(left)),
         )
     data = workflow_uptime(store.path, dag_ids=["demo"], lookback_hours=24, now=now)
     slots = data["workflows"]["demo"]
-    assert data["start_at"] == left.isoformat()
-    assert data["end_at"] == now.astimezone(UTC).isoformat() == data["as_of"]
+    assert data["start_at"] == timestamp_us(left)
+    assert data["end_at"] == timestamp_us(now) == data["as_of"]
     assert len(slots) == 49
     assert slots[0]["start_at"] == data["start_at"]
     assert slots[-1]["end_at"] == data["end_at"]
@@ -58,8 +59,8 @@ def test_recent_window_includes_last_night_and_clips_exact_edges(tmp_path):
     assert all(
         0
         < (
-            datetime.fromisoformat(slot["end_at"])
-            - datetime.fromisoformat(slot["start_at"])
+            utc_datetime(slot["end_at"])
+            - utc_datetime(slot["start_at"])
         ).total_seconds()
         <= 1800
         for slot in slots
@@ -91,7 +92,7 @@ def test_recent_window_is_elapsed_hours_even_across_dst(tmp_path, hours, instant
         lookback_hours=hours,
         now=datetime.fromisoformat(instant),
     )
-    assert datetime.fromisoformat(data["end_at"]) - datetime.fromisoformat(
+    assert utc_datetime(data["end_at"]) - utc_datetime(
         data["start_at"]
     ) == timedelta(hours=hours)
     slots = data["workflows"]["demo"]
@@ -100,8 +101,8 @@ def test_recent_window_is_elapsed_hours_even_across_dst(tmp_path, hours, instant
     assert all(
         0
         < (
-            datetime.fromisoformat(slot["end_at"])
-            - datetime.fromisoformat(slot["start_at"])
+            utc_datetime(slot["end_at"])
+            - utc_datetime(slot["start_at"])
         ).total_seconds()
         <= 1800
         for slot in slots
@@ -139,11 +140,11 @@ def test_recent_window_shows_running_with_waiting_tasks(tmp_path, started_at_now
     # 失败在独立的历史半小时边界，该边界只属于后一格。
     earlier_boundary = boundary - timedelta(minutes=30)
     with sqlite3.connect(store.path) as connection:
-        connection.execute("UPDATE dag_run SET queued_at = ?", (boundary.isoformat(),))
+        connection.execute("UPDATE dag_run SET queued_at = ?", (timestamp_us(boundary),))
         connection.execute(
             "INSERT INTO dag_run (dag_id,run_id,run_type,state,logical_date,data_interval_start,"
             "data_interval_end,queued_at,end_date) VALUES ('demo','edge','manual','failed',?,?,?,?,?)",
-            (earlier_boundary.isoformat(),) * 5,
+            (timestamp_us(earlier_boundary),) * 5,
         )
 
     recent = workflow_uptime(store.path, dag_ids=["demo"], lookback_hours=1, now=now)
@@ -159,7 +160,7 @@ def test_recent_window_shows_running_with_waiting_tasks(tmp_path, started_at_now
         assert slots[-1]["state"] == "running"
         assert slots[-1]["run_count"] == slots[-1]["waiting_run_count"] == 1
         assert [slot["start_at"] for slot in slots if slot["failed_run_count"]] == [
-            earlier_boundary.isoformat()
+            timestamp_us(earlier_boundary)
         ]
 
 

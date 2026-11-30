@@ -1,8 +1,7 @@
-"""Cron 和时区：每周一至周五的北京时间 09:00 运行。"""
+"""每个工作日 01:00 UTC 运行，对应北京时间 09:00。"""
 
 import os
-from datetime import datetime
-from zoneinfo import ZoneInfo
+from datetime import UTC, datetime
 
 if os.environ.get("EASYFLOW_EXAMPLE_ENGINE") == "airflow":
     from airflow.sdk import DAG, task
@@ -12,8 +11,8 @@ else:
 
 with DAG(
     "example_weekday_schedule",
-    schedule="0 9 * * 1-5",
-    start_date=datetime(2026, 1, 1, tzinfo=ZoneInfo("Asia/Shanghai")),
+    schedule="0 1 * * 1-5",
+    start_date=datetime(2025, 12, 31, 16, tzinfo=UTC),
     catchup=False,
     tags=["example", "schedule"],
 ) as dag:

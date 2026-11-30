@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
+from easyflow._time import timestamp_us, utc_datetime
 from easyflow.cli import app as cli
 from easyflow.web.app import create_app
 
@@ -188,7 +189,7 @@ def test_runtime_metadata_source_version_and_old_database(tmp_path):
     dag = load_dag_snapshot(path, "demo")
     runner = PersistentDagRunner(store, log_root=tmp_path / "logs")
     run_id = runner.create_manual_run(
-        dag, file_path=path, logical_date=datetime.now(timezone.utc)
+        dag, file_path=path, logical_date=datetime.now(UTC)
     )
 
     app = create_app(
@@ -228,7 +229,7 @@ def test_runtime_metadata_source_version_and_old_database(tmp_path):
         connection.execute(
             "UPDATE task_instance SET state = 'running', last_heartbeat_at = ?, "
             "lease_expires_at = ? WHERE dag_id = 'demo' AND run_id = ? AND task_id = 'first'",
-            ("2026-11-08T08:00:00+00:00", "2026-11-08T08:00:30+00:00", run_id),
+            (timestamp_us("2026-11-08T08:00:00+00:00"), timestamp_us("2026-11-08T08:00:30+00:00"), run_id),
         )
         connection.execute(
             "UPDATE dag_run SET state = 'running' WHERE dag_id = 'demo' AND run_id = ?",
@@ -239,21 +240,21 @@ def test_runtime_metadata_source_version_and_old_database(tmp_path):
             "data_interval_start, data_interval_end, state, queued_at) "
             "SELECT dag_id, 'newer', run_type, logical_date, data_interval_start, "
             "data_interval_end, 'success', ? FROM dag_run WHERE dag_id = 'demo' AND run_id = ?",
-            ((datetime.now(timezone.utc) + timedelta(seconds=5)).isoformat(), run_id),
+            (timestamp_us(datetime.now(UTC) + timedelta(seconds=5)), run_id),
         )
     overview = client.get("/api/dags").json()["dags"][0]
     assert overview["latest_run"]["state"] == "success"
     assert overview["running_count"] == 1
     task = client.get(f"/api/dags/demo/runs/{run_id}").json()["task_details"]["first"]
     assert task["state"] == "running"
-    assert task["last_heartbeat_at"] == "2026-11-08T08:00:00+00:00"
-    assert task["lease_expires_at"] == "2026-11-08T08:00:30+00:00"
+    assert task["last_heartbeat_at"] == timestamp_us("2026-11-08T08:00:00+00:00")
+    assert task["lease_expires_at"] == timestamp_us("2026-11-08T08:00:30+00:00")
 
 
 def test_next_schedule_respects_pause_start_end_and_existing_history(tmp_path):
     app, _ = client_for(tmp_path)
     service = app.state.service
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     dag = SimpleNamespace(
         dag_id="absent", schedule=None, start_date=None, end_date=None, catchup=False
     )
@@ -265,7 +266,7 @@ def test_next_schedule_respects_pause_start_end_and_existing_history(tmp_path):
     )
     candidate = service.next_schedule(dag, False)
     assert candidate["status"] == "planned"
-    assert datetime.fromisoformat(candidate["at"]) == dag.start_date
+    assert utc_datetime(candidate["at"]) == dag.start_date
     dag.end_date = dag.start_date - timedelta(seconds=1)
     assert service.next_schedule(dag, False)["status"] == "completed"
     dag.start_date = (now - timedelta(days=20)).replace(

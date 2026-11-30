@@ -16,6 +16,8 @@ from pathlib import Path
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
 
+from easyflow._time import now_us
+
 SESSION_SECONDS = 12 * 60 * 60
 COOKIE_NAME = "easyflow_session"
 _USERNAME = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
@@ -134,7 +136,7 @@ class AuthStore:
 
     def create_session(self, user: User) -> str:
         token = secrets.token_urlsafe(32)
-        now = int(time.time())
+        now = now_us()
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             current = connection.execute(
@@ -146,7 +148,7 @@ class AuthStore:
             connection.execute("DELETE FROM web_session WHERE expires_at <= ?", (now,))
             connection.execute(
                 "INSERT INTO web_session(token_hash, username, expires_at) VALUES (?, ?, ?)",
-                (_token_hash(token), user.username, now + SESSION_SECONDS),
+                (_token_hash(token), user.username, now + SESSION_SECONDS * 1_000_000),
             )
         return token
 
@@ -158,7 +160,7 @@ class AuthStore:
                 "SELECT u.username, u.role FROM web_session s "
                 "JOIN web_user u ON u.username = s.username "
                 "WHERE s.token_hash = ? AND s.expires_at > ?",
-                (_token_hash(token), int(time.time())),
+                (_token_hash(token), now_us()),
             ).fetchone()
         return User(*row) if row else None
 

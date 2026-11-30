@@ -2,8 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
-from datetime import date, datetime, timezone
-from zoneinfo import ZoneInfo
+from datetime import UTC, date, datetime
 
 import pytest
 
@@ -11,10 +10,11 @@ from easyflow._internal.dag_parser import load_dag_from_file
 from easyflow._internal.persistent_runner import PersistentDagRunner
 from easyflow._internal.scheduler import create_backfill, run_scheduler_once
 from easyflow._internal.state_store import SQLiteStateStore
+from easyflow._time import timestamp_us
 from easyflow.cli import main
 
 
-def test_backfill_full_end_day_includes_both_last_hour_folds(tmp_path, capsys):
+def test_backfill_full_end_day_runs_once_at_utc_hour(tmp_path, capsys):
     path = tmp_path / "santiago.py"
     path.write_text(
         """from datetime import datetime
@@ -32,17 +32,15 @@ dag = DAG('santiago', schedule='30 23 * * *',
         "--database-url", store.database_url, "--log-root", str(tmp_path / "logs"),
     ]
     assert main([*args, "--dry-run"]) == 0
-    assert capsys.readouterr().out.splitlines()[:2] == [
-        "2026-04-04T23:30:00-03:00\tcreate\tnone",
-        "2026-04-04T23:30:00-04:00\tcreate\tnone",
+    assert capsys.readouterr().out.splitlines()[:1] == [
+        "2026-04-04T23:30:00+00:00\tcreate\tnone",
     ]
     assert main(args) == 0
     with sqlite3.connect(store.path) as connection:
         assert connection.execute(
             "SELECT logical_date, state FROM dag_run ORDER BY logical_date"
         ).fetchall() == [
-            ("2026-04-05T02:30:00+00:00", "success"),
-            ("2026-04-05T03:30:00+00:00", "success"),
+            (timestamp_us("2026-04-04T23:30:00+00:00"), "success"),
         ]
 
 
@@ -64,7 +62,7 @@ def test_cli_reports_backfill_progress_when_definition_changes(tmp_path, capsys,
 
     def record_completion(runner, dag, *, run_id, **kwargs):
         result = run_existing(runner, dag, run_id=run_id, **kwargs)
-        if "2026-07-01" in run_id and result.state.value == "success":
+        if runner.store.get_dag_run(dag.dag_id, run_id).logical_date == 1782864000000000 and result.state.value == "success":
             first_finished.set()
         return result
 
@@ -80,7 +78,7 @@ def test_cli_reports_backfill_progress_when_definition_changes(tmp_path, capsys,
         assert main([*args, "--start-date", "2026-07-01", "--backfill-id", "partial"]) == 1
     captured = capsys.readouterr()
     assert captured.out.splitlines() == [
-        "backfill_id=partial", "interrupt backfill__partial__2026-07-01T00:00:00+00:00 success",
+        "backfill_id=partial", "interrupt backfill__partial__1782864000000000 success",
     ]
     assert "本地依赖已改变" in captured.err
     assert "2026-07-02T00:00:00+00:00 至 2026-07-03T00:00:00+00:00" in captured.err
@@ -95,7 +93,7 @@ def test_backfill_interruption_reports_exact_segments_across_midnight_rollback(t
 from zoneinfo import ZoneInfo
 from easyflow.sdk import DAG
 dag = DAG('segments', schedule='0,30 0,23 * * *',
-          start_date=datetime(2009, 10, 31, tzinfo=ZoneInfo('America/Goose_Bay')))
+          start_date=datetime(2009, 10, 30, tzinfo=ZoneInfo('America/Goose_Bay')))
 """
     path.write_text(original, encoding="utf-8")
     store = SQLiteStateStore(str(tmp_path / "state.db"))
@@ -112,19 +110,16 @@ dag = DAG('segments', schedule='0,30 0,23 * * *',
         context.setattr(PersistentDagRunner, "create_backfill_run", change_after_first_run)
         day = date(2009, 10, 31)
         partial = create_backfill(**args, start_date=day, end_date=day)
-    zone = ZoneInfo("America/Goose_Bay")
-    remaining = [
-        (datetime(2009, 10, 31, 0, 30, tzinfo=zone), datetime(2009, 10, 31, 23, 30, tzinfo=zone)),
-        (datetime(2009, 10, 31, 23, 30, tzinfo=zone, fold=1), datetime(2009, 10, 31, 23, 30, tzinfo=zone, fold=1)),
-    ]
+    remaining = [(datetime(2009, 10, 31, 0, 30, tzinfo=UTC),
+                  datetime(2009, 10, 31, 23, 30, tzinfo=UTC))]
     assert not partial.complete and len(partial.runs) == 1
     assert [[value.isoformat() for value in pair] for pair in partial.pending_ranges] == [
         [value.isoformat() for value in pair] for pair in remaining
     ]
     resumed = [create_backfill(**args, start_date=start, end_date=end) for start, end in remaining]
-    assert [len(summary.runs) for summary in resumed] == [3, 1]
+    assert [len(summary.runs) for summary in resumed] == [3]
     assert all(summary.complete for summary in resumed)
-    assert store.count_dag_runs(dag_id="segments", run_type="backfill") == 5
+    assert store.count_dag_runs(dag_id="segments", run_type="backfill") == 4
 
 
 def test_concurrent_backfill_rechecks_depends_on_past_after_batch(tmp_path, monkeypatch):
@@ -143,10 +138,10 @@ with DAG('past', schedule='@daily') as dag:
     run_existing = PersistentDagRunner.run_existing
 
     def wait_for_blocked_successor(runner, dag, *, run_id, **kwargs):
-        if "2026-07-01" in run_id:
+        if runner.store.get_dag_run(dag.dag_id, run_id).logical_date == 1782864000000000:
             assert second_blocked.wait(10), "第二天应先遇到尚未完成的前序运行"
         result = run_existing(runner, dag, run_id=run_id, **kwargs)
-        if "2026-07-02" in run_id and result.state.value == "running":
+        if runner.store.get_dag_run(dag.dag_id, run_id).logical_date == 1782950400000000 and result.state.value == "running":
             second_blocked.set()
         return result
 
@@ -231,7 +226,7 @@ with DAG("upgraded", schedule="@daily", catchup={catchup},
         dag_id="upgraded",
         file_path=dag_file,
         store=store,
-        now=datetime(2026, 11, 7, tzinfo=timezone.utc),
+        now=datetime(2026, 11, 7, tzinfo=UTC),
         log_root=tmp_path / "logs",
     )
     assert len(old_run) == 1 and old_run[0].state.value == "success"
@@ -248,7 +243,7 @@ with DAG("upgraded", schedule="@daily", catchup={catchup},
         dag_id="upgraded",
         file_path=dag_file,
         store=store,
-        now=datetime(2026, 11, 8, 9, tzinfo=timezone.utc),
+        now=datetime(2026, 11, 8, 9, tzinfo=UTC),
         log_root=tmp_path / "logs",
     )
     assert early == []
@@ -259,7 +254,7 @@ with DAG("upgraded", schedule="@daily", catchup={catchup},
         dag_id="upgraded",
         file_path=dag_file,
         store=store,
-        now=datetime(2026, 11, 9, tzinfo=timezone.utc),
+        now=datetime(2026, 11, 9, tzinfo=UTC),
         log_root=tmp_path / "logs",
     )
     assert len(next_run) == 1 and next_run[0].state.value == "success"
@@ -439,7 +434,7 @@ with DAG("manual_isolated", schedule="@daily", start_date=datetime(2026, 7, 1, t
     manual_run_id = runner.create_manual_run(
         dag,
         file_path=dag_file,
-        logical_date=datetime(2026, 7, 1, tzinfo=timezone.utc),
+        logical_date=datetime(2026, 7, 1, tzinfo=UTC),
         run_id="manual__failed",
         conf={"fail": True},
     )
@@ -449,7 +444,7 @@ with DAG("manual_isolated", schedule="@daily", start_date=datetime(2026, 7, 1, t
         dag_id="manual_isolated",
         file_path=dag_file,
         store=store,
-        now=datetime(2026, 7, 8, 12, tzinfo=timezone.utc),
+        now=datetime(2026, 7, 8, 12, tzinfo=UTC),
         log_root=tmp_path / "logs",
     )
 
@@ -496,7 +491,7 @@ with DAG("cli_sched", schedule="@daily", start_date=datetime(2026, 7, 1, tzinfo=
         )
         == 0
     )
-    assert "scheduled__2026-07-08T00:00:00+00:00 success" in capsys.readouterr().out
+    assert "scheduled__1783468800000000 success" in capsys.readouterr().out
 
     assert (
         main(

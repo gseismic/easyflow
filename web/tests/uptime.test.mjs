@@ -66,8 +66,8 @@ test("本地日期转为 UTC 范围，跨月切换保留特殊工作流 ID", () 
   try {
     const url = new URL(uptimeUrl(["b", "a/中文?+", "b"], "2026-01-02"), "http://localhost");
     assert.deepEqual(url.searchParams.getAll("dag_id"), ["a/中文?+", "b"]);
-    assert.equal(url.searchParams.get("start_at"), "2026-01-01T16:00:00.000Z");
-    assert.equal(url.searchParams.get("end_at"), "2026-01-02T16:00:00.000Z");
+    assert.equal(url.searchParams.get("start_at"), String(Date.parse("2026-01-01T16:00:00.000Z") * 1000));
+    assert.equal(url.searchParams.get("end_at"), String(Date.parse("2026-01-02T16:00:00.000Z") * 1000));
     assert.equal(shiftDay("2026-03-01", -1), "2026-02-28");
     assert.equal(shiftDay("2026-12-31", 1), "2027-01-01");
     assert.equal(localDay(new Date("2026-01-01T23:59:00Z")), "2026-01-02");
@@ -114,8 +114,8 @@ test("午夜跳变后的日周月边界独立构造，不继承归一化的 01:0
       assert.equal(bounds.start.getHours(), 0);
       assert.equal(bounds.end.getHours(), 0);
       const url = new URL(uptimeUrl(["demo"], "2026-09-06", period), "http://localhost");
-      assert.equal(url.searchParams.get("start_at"), bounds.start.toISOString());
-      assert.equal(url.searchParams.get("end_at"), bounds.end.toISOString());
+      assert.equal(url.searchParams.get("start_at"), String(bounds.start.getTime() * 1000));
+      assert.equal(url.searchParams.get("end_at"), String(bounds.end.getTime() * 1000));
     }
     assert.equal(shiftPeriod("2026-09-06", "month", 1), "2026-10-06");
   } finally {
@@ -206,9 +206,9 @@ test("周从周一开始，月份包含完整日期，默认仍查询半小时�
     }
     const url = new URL(uptimeUrl(["demo"], "2026-11-15", "week"), "http://localhost");
     assert.equal(url.searchParams.get("granularity"), "day");
-    assert.equal(url.searchParams.get("timezone"), "Asia/Shanghai");
-    assert.equal(url.searchParams.get("start_at"), "2026-11-08T16:00:00.000Z");
-    assert.equal(url.searchParams.get("end_at"), "2026-11-15T16:00:00.000Z");
+    assert.equal(url.searchParams.getAll("day_boundaries").length, 8);
+    assert.equal(url.searchParams.get("start_at"), String(Date.parse("2026-11-08T16:00:00.000Z") * 1000));
+    assert.equal(url.searchParams.get("end_at"), String(Date.parse("2026-11-15T16:00:00.000Z") * 1000));
     assert.equal(new URL(uptimeUrl(["demo"], "2026-11-15"), "http://localhost").searchParams.has("granularity"), false);
     assert.equal(periodBounds("2026-11-15", "invalid"), null);
   } finally {
@@ -236,6 +236,26 @@ test("跨夏令时的周按本地午夜取界，日汇总说明没有伪造半�
     assert.match(description, /2026/);
     assert.match(description, /2 次运行有执行/);
     assert.doesNotMatch(description, /00:00/);
+  } finally {
+    if (original === undefined) delete process.env.TZ;
+    else process.env.TZ = original;
+  }
+});
+
+test("用微秒传递回拨周的日期边界，并保留精确输入的小数", async () => {
+  const { displayDate, localTimestamp } = await import("../src/time.js");
+  const original = process.env.TZ;
+  try {
+    process.env.TZ = "America/New_York";
+    const url = new URL(uptimeUrl(["demo"], "2026-11-01", "week"), "http://localhost");
+    const boundaries = url.searchParams.getAll("day_boundaries").map(Number);
+    assert.equal(boundaries.length, 8);
+    assert.equal(boundaries.at(-1) - boundaries.at(-2), 25 * 3_600_000_000);
+    assert.equal(localTimestamp("1969-12-31T18:59:59.999999"), -1);
+    assert.equal(displayDate(-1).toISOString(), "1969-12-31T23:59:59.999Z");
+    process.env.TZ = "UTC";
+    assert.equal(localTimestamp("2255-06-05T23:47:34.740991"), Number.MAX_SAFE_INTEGER);
+    assert.throws(() => localTimestamp("2255-06-05T23:47:34.740992"), RangeError);
   } finally {
     if (original === undefined) delete process.env.TZ;
     else process.env.TZ = original;

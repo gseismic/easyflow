@@ -4,7 +4,7 @@ import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
@@ -15,8 +15,6 @@ from easyflow._internal.schedules import interval_for_logical_date
 from easyflow._internal.state_store import DagRunCapacityError, SQLiteStateStore
 from easyflow.cli import main
 from easyflow.sdk import DAG
-
-UTC = timezone.utc
 
 
 def _write(path, text):
@@ -240,7 +238,7 @@ with DAG("long", schedule="@once") as dag:
                 owner="same",
                 log_root=tmp_path / "logs",
             )
-        except Exception as exc:
+        except RuntimeError as exc:
             errors.append(exc)
 
     thread = threading.Thread(target=run)
@@ -293,7 +291,7 @@ with DAG("fenced", schedule="@once") as dag:
                 lease_seconds=1,
                 log_root=tmp_path / "logs",
             )
-        except Exception as exc:
+        except RuntimeError as exc:
             errors.append(exc)
 
     thread = threading.Thread(target=run)
@@ -318,7 +316,7 @@ def _compete_for_capacity(url, path, barrier, queue, kind):
     store = SQLiteStateStore(url)
     dag = load_dag_from_file(path, "process_race")
     runner = PersistentDagRunner(store)
-    logical = datetime(2026, 7, 1, tzinfo=timezone.utc)
+    logical = datetime(2026, 7, 1, tzinfo=UTC)
     barrier.wait()
     try:
         if kind == "manual":
@@ -390,7 +388,7 @@ def test_daemon_keeps_lease_during_idle_interval(tmp_path):
                 interval_seconds=1.5,
                 max_loops=2,
             )
-        except Exception as exc:
+        except RuntimeError as exc:
             errors.append(exc)
 
     thread = threading.Thread(target=run)
@@ -538,7 +536,7 @@ with DAG("local_fenced", schedule="@once") as dag:
                 executor="local",
                 log_root=tmp_path / "logs",
             )
-        except Exception as exc:
+        except RuntimeError as exc:
             errors.append(exc)
 
     thread = threading.Thread(target=run)
@@ -576,7 +574,7 @@ def _run_gil_holding_scheduler(url, path, logs, queue):
             log_root=logs,
         )
         queue.put([run.state.value for run in result])
-    except Exception as exc:
+    except RuntimeError as exc:
         queue.put(str(exc))
 
 

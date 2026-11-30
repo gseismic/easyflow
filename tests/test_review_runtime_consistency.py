@@ -22,6 +22,7 @@ from easyflow._internal.dag_parser import (
 from easyflow._internal.persistent_runner import PersistentDagRunner
 from easyflow._internal.schedules import interval_for_logical_date
 from easyflow._internal.state_store import SQLiteStateStore
+from easyflow._time import timestamp_us
 from easyflow.cli import main
 from easyflow.providers.standard.operators.empty import EmptyOperator
 from easyflow.sdk import DAG, task
@@ -93,7 +94,7 @@ def test_saturated_scheduled_capacity_skips_catchup_expansion(tmp_path, monkeypa
     def one_interval(dag, now, **kwargs):
         expanded.append(dag.dag_id)
         return [interval_for_logical_date(dag.schedule, now)]
-    monkeypatch.setattr(scheduler, "scheduler_intervals", one_interval)
+    monkeypatch.setattr(scheduler, "iter_scheduler_intervals", one_interval)
     run_ids, _ = scheduler._scan_scheduled_runs(DagSource(dag.dag_id, path, dag), runner, NOW)
     assert run_ids[0] == active
     if active_type == "manual":
@@ -171,8 +172,8 @@ with DAG("intervals", schedule=timedelta(hours=1), max_active_runs=2, catchup=Fa
     )
     store = SQLiteStateStore(str(tmp_path / "state.db"))
     following = NOW + timedelta(hours=1)
-    first_id = f"scheduled__{NOW.isoformat()}"
-    second_id = f"scheduled__{following.isoformat()}"
+    first_id = f"scheduled__{timestamp_us(NOW)}"
+    second_id = f"scheduled__{timestamp_us(following)}"
     with (
         scheduler.scheduler_session(
             store=store, owner=None, lease_seconds=10
@@ -329,7 +330,7 @@ def test_late_heartbeat_cannot_reclaim_a_slot(tmp_path):
             assert connection.execute(
                 "SELECT task_id FROM task_instance WHERE state = 'running' "
                 "AND lease_expires_at > ?",
-                (when.isoformat(),),
+                (timestamp_us(when),),
             ).fetchall() == [("next",)]
 
 
@@ -675,7 +676,7 @@ def test_paused_backfill_consumes_only_first_batch_and_one_interval(
     assert finished.complete and not finished.pending and finished.pending_range is None
     assert [
         store.get_dag_run("seconds", item.run_id).logical_date for item in finished.runs
-    ] == [value.isoformat() for value in dates]
+    ] == [timestamp_us(value) for value in dates]
 
 
 def test_multiple_outputs_keep_the_full_mapping_in_return_value(tmp_path):

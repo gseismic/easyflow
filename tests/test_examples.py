@@ -8,7 +8,7 @@ import sqlite3
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import Barrier
 from types import SimpleNamespace
@@ -21,9 +21,8 @@ from easyflow._internal.state_store import SQLiteStateStore
 from easyflow.sdk.context import set_current_context
 from easyflow.sdk.states import TaskInstanceState
 
-
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
-LOGICAL_DATE = datetime(2026, 7, 3, tzinfo=timezone.utc)
+LOGICAL_DATE = datetime(2026, 7, 3, tzinfo=UTC)
 CASES = [
     ("001_basic_manual.py", "example_manual_hello", "say_hello", "Hello, workflow!"),
     (
@@ -151,7 +150,7 @@ def test_trigger_rule_example_does_not_require_bash(
     }
 
 
-def test_weekday_example_uses_packaged_time_zone_data() -> None:
+def test_weekday_example_uses_utc_without_system_zone_data() -> None:
     env = os.environ.copy()
     env["PYTHONTZPATH"] = ""
     env["EASYFLOW_EXAMPLE_ENGINE"] = "easyflow"
@@ -159,11 +158,11 @@ def test_weekday_example_uses_packaged_time_zone_data() -> None:
         [
             sys.executable,
             "-c",
-            "import runpy, sys, zoneinfo; "
+            ("import runpy, sys, zoneinfo; "
             "sys.path.insert(0, sys.argv[1]); "
             "assert not zoneinfo.TZPATH; "
             "dag = runpy.run_path(sys.argv[2])['dag']; "
-            "assert dag.start_date.tzinfo.key == 'Asia/Shanghai'",
+            "assert dag.start_date.tzname() == 'UTC' and dag.start_date.hour == 16 and dag.schedule == '0 1 * * 1-5'"),
             str(EXAMPLES.parent / "src"),
             str(EXAMPLES / "102_schedule_weekday.py"),
         ],
@@ -236,7 +235,7 @@ def test_quant_example_explicit_date_and_no_logical_date(
     monkeypatch.delenv("EASYFLOW_EXAMPLE_ENGINE", raising=False)
     dag = load_dag_from_file(EXAMPLES / "501_quant_daily_prices.py", "quant_daily_prices")
     run_conf = {"symbol": "BTC", "data_root": str(tmp_path), "trade_date": "2026-07-02"}
-    result = dag.test(datetime(2026, 11, 8, 8, 30, tzinfo=timezone.utc), run_conf=run_conf)
+    result = dag.test(datetime(2026, 11, 8, 8, 30, tzinfo=UTC), run_conf=run_conf)
     assert result.success
     output = tmp_path / "symbol=BTC" / "date=2026-07-02" / "data.json"
     payload = json.loads(output.read_text(encoding="utf-8"))
@@ -246,9 +245,9 @@ def test_quant_example_explicit_date_and_no_logical_date(
 
     fetch = dag.get_task("fetch_daily_prices").python_callable
     context = {"params": {"symbol": "BTC", "data_root": str(tmp_path)}}
-    with set_current_context({**context, "dag_run": SimpleNamespace(conf={})}):
-        with pytest.raises(ValueError, match="trade_date"):
-            fetch()
+    with (set_current_context({**context, "dag_run": SimpleNamespace(conf={})}),
+          pytest.raises(ValueError, match="trade_date")):
+        fetch()
     with set_current_context({**context, "dag_run": SimpleNamespace(conf=run_conf)}):
         assert fetch()["path"] == str(output)
 
@@ -282,8 +281,8 @@ def test_quant_example_concurrent_writes_to_same_partition(
             pool.map(
                 run,
                 [
-                    datetime(2026, 11, 8, 8, 30, tzinfo=timezone.utc),
-                    datetime(2026, 11, 8, 8, 31, tzinfo=timezone.utc),
+                    datetime(2026, 11, 8, 8, 30, tzinfo=UTC),
+                    datetime(2026, 11, 8, 8, 31, tzinfo=UTC),
                 ],
             )
         )

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from easyflow._internal.dag_parser import load_dag_from_file
 from easyflow._internal.persistent_runner import PersistentDagRunner
@@ -33,10 +33,10 @@ with DAG("lease_task") as dag:
     run_id = runner.create_manual_run(
         dag,
         file_path=dag_file,
-        logical_date=datetime(2026, 7, 6, tzinfo=timezone.utc),
+        logical_date=datetime(2026, 7, 6, tzinfo=UTC),
         run_id="manual__lease",
     )
-    start = datetime(2026, 7, 6, tzinfo=timezone.utc)
+    start = datetime(2026, 7, 6, tzinfo=UTC)
     try_number = store.start_task_try(
         "lease_task",
         run_id,
@@ -111,10 +111,10 @@ with DAG("no_retry") as dag:
     run_id = PersistentDagRunner(store, log_root=tmp_path / "logs").create_manual_run(
         dag,
         file_path=dag_file,
-        logical_date=datetime(2026, 7, 6, tzinfo=timezone.utc),
+        logical_date=datetime(2026, 7, 6, tzinfo=UTC),
         run_id="manual__no_retry",
     )
-    start = datetime(2026, 7, 6, tzinfo=timezone.utc)
+    start = datetime(2026, 7, 6, tzinfo=UTC)
     store.start_task_try(
         "no_retry",
         run_id,

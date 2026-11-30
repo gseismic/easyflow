@@ -80,3 +80,4 @@
 - 2026-11-25 01:24 Asia/Shanghai，[CLI 帮助兼容性修复计划](PLAN-20261125-002-model-unknown-cli-help-compatibility.md)，进行中。修复 Typer 依赖下限并验证 Miniconda 中的命令入口。
 - 2026-11-25 01:29 Asia/Shanghai，[CLI 帮助兼容性修复结果](PLAN-20261125-002-model-unknown-cli-help-compatibility-OUTCOME.md)，已完成（WORKTREE）。Miniconda 的 23 个帮助入口通过，379 项后端测试通过。
 - 2026-11-30 17:10 Asia/Shanghai，[核心修复与时间戳迁移计划](PLAN-20261130-001-gpt-6.2-astra-core-fixes.md)，进行中。
+- 2026-11-30 17:57 Asia/Shanghai，[核心修复与时间戳迁移结果](PLAN-20261130-001-gpt-6.2-astra-core-fixes-OUTCOME.md)，已完成。14 项审查发现与 4 个既有问题通过验收，Python 3.11 与 3.14 各 388 项、前端 40 项、Ruff、构建、旧库迁移和发布包验证通过。

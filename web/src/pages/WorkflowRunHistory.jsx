@@ -139,7 +139,7 @@ export default function WorkflowRunHistory({ dagId, view, setView }) {
                     <td><Status value={run.state} /></td>
                     <td>{runTypeLabel(run.run_type)}</td>
                     <td>{formatTime(run.queued_at)}</td>
-                    <td>{formatDuration(run.start_date, run.end_date || (run.state === "running" ? new Date().toISOString() : null))}</td>
+                    <td>{formatDuration(run.start_date, run.end_date ?? (run.state === "running" ? Date.now() * 1000 : null))}</td>
                     <td><a className="row-arrow" href={href} aria-label={`查看运行 ${run.run_id} 的详情`}>→</a></td>
                   </tr>
                 );

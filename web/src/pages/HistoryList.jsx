@@ -206,9 +206,9 @@ export default function HistoryList({ view, setView, filters: selection, onFilte
                       <td>
                         {formatDuration(
                           run.start_date,
-                          run.end_date ||
+                          run.end_date ??
                             (run.state === "running"
-                              ? new Date().toISOString()
+                              ? Date.now() * 1000
                               : null),
                         )}
                       </td>

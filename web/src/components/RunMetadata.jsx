@@ -17,8 +17,8 @@ export default function RunMetadata({ run }) {
       "执行耗时",
       formatDuration(
         run.start_date,
-        run.end_date ||
-          (run.state === "running" ? new Date().toISOString() : null),
+        run.end_date ??
+          (run.state === "running" ? Date.now() * 1000 : null),
       ),
     ],
     ["逻辑时间", formatTime(run.logical_date)],

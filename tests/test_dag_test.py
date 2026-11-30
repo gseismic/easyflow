@@ -1,14 +1,17 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime, timezone
 import json
 import sys
+from datetime import UTC, datetime
 
 import pytest
 
 from easyflow._internal.persistent_runner import PersistentDagRunner
 from easyflow._internal.state_store import SQLiteStateStore
 from easyflow.cli import main
+from easyflow.providers.standard.operators.bash import BashOperator
+from easyflow.providers.standard.operators.empty import EmptyOperator
+from easyflow.providers.standard.operators.python import PythonOperator
 from easyflow.sdk import (
     DAG,
     ContextNotAvailableError,
@@ -21,9 +24,6 @@ from easyflow.sdk import (
     get_current_context,
     task,
 )
-from easyflow.providers.standard.operators.bash import BashOperator
-from easyflow.providers.standard.operators.empty import EmptyOperator
-from easyflow.providers.standard.operators.python import PythonOperator
 from easyflow.sdk.states import TaskInstanceState
 
 
@@ -128,7 +128,7 @@ def test_taskflow_resolves_xcom_and_auto_dependency() -> None:
 
     assert calls == []
     assert result.operator.upstream_task_ids == {"extract"}
-    outcome = workflow.test(datetime(2026, 7, 6, tzinfo=timezone.utc))
+    outcome = workflow.test(datetime(2026, 7, 6, tzinfo=UTC))
     assert outcome.success
     assert outcome.task_results["transform"] == 42
     assert calls == ["extract", "transform"]
@@ -147,7 +147,7 @@ def test_multiple_outputs_xcomarg_key_lookup() -> None:
 
         consume(extract()["rows"])
 
-    outcome = workflow.test(datetime(2026, 7, 6, tzinfo=timezone.utc))
+    outcome = workflow.test(datetime(2026, 7, 6, tzinfo=UTC))
     assert outcome.task_results["consume"] == 11
 
 
@@ -162,14 +162,13 @@ def test_dependency_operators_and_chain_lists() -> None:
     assert b.upstream_task_ids == {"a"}
     assert c.upstream_task_ids == {"a"}
     assert d.upstream_task_ids == {"b", "c"}
-    assert workflow.test(datetime(2026, 7, 6, tzinfo=timezone.utc)).success
+    assert workflow.test(datetime(2026, 7, 6, tzinfo=UTC)).success
 
 
 def test_duplicate_explicit_task_id_fails() -> None:
-    with pytest.raises(DuplicateTaskIdError):
-        with DAG("dupe"):
-            EmptyOperator(task_id="same")
-            EmptyOperator(task_id="same")
+    with pytest.raises(DuplicateTaskIdError), DAG("dupe"):
+        EmptyOperator(task_id="same")
+        EmptyOperator(task_id="same")
 
 
 def test_taskflow_repeated_call_gets_suffix() -> None:
@@ -184,7 +183,7 @@ def test_taskflow_repeated_call_gets_suffix() -> None:
 
     assert first.operator.task_id == "work"
     assert second.operator.task_id == "work__1"
-    assert workflow.test(datetime(2026, 7, 6, tzinfo=timezone.utc)).success
+    assert workflow.test(datetime(2026, 7, 6, tzinfo=UTC)).success
 
 
 def test_template_context_and_get_current_context() -> None:
@@ -203,7 +202,7 @@ def test_template_context_and_get_current_context() -> None:
         py = PythonOperator(task_id="py", python_callable=record)
         bash >> py
 
-    outcome = workflow.test(datetime(2026, 7, 6, tzinfo=timezone.utc))
+    outcome = workflow.test(datetime(2026, 7, 6, tzinfo=UTC))
     assert outcome.task_results["bash"] == "2026-07-06 AAPL"
     assert outcome.task_results["py"] == "2026-07-06"
     assert seen["run_id"].startswith("test__")
@@ -218,7 +217,7 @@ def test_template_missing_variable_fails_task() -> None:
     with DAG("bad_template") as workflow:
         BashOperator(task_id="bad", bash_command="{{ missing }}")
 
-    outcome = workflow.test(datetime(2026, 7, 6, tzinfo=timezone.utc))
+    outcome = workflow.test(datetime(2026, 7, 6, tzinfo=UTC))
     assert outcome.task_states["bad"] == TaskInstanceState.FAILED
     assert isinstance(outcome.task_results["bad"], TemplateRenderError)
 
@@ -232,7 +231,7 @@ def test_xcom_rejects_non_json_value() -> None:
 
         bad()
 
-    outcome = workflow.test(datetime(2026, 7, 6, tzinfo=timezone.utc))
+    outcome = workflow.test(datetime(2026, 7, 6, tzinfo=UTC))
     assert outcome.task_states["bad"] == TaskInstanceState.FAILED
     assert isinstance(outcome.task_results["bad"], XComSerializationError)
 
@@ -250,7 +249,7 @@ def test_retries_before_failure() -> None:
     with DAG("retries") as workflow:
         PythonOperator(task_id="flaky", python_callable=flaky, retries=1)
 
-    outcome = workflow.test(datetime(2026, 7, 6, tzinfo=timezone.utc))
+    outcome = workflow.test(datetime(2026, 7, 6, tzinfo=UTC))
     assert outcome.success
     assert calls == 2
     assert outcome.try_numbers["flaky"] == 2
@@ -269,7 +268,7 @@ def test_trigger_rule_marks_upstream_failed() -> None:
         )
         [a, b] >> c
 
-    outcome = workflow.test(datetime(2026, 7, 6, tzinfo=timezone.utc))
+    outcome = workflow.test(datetime(2026, 7, 6, tzinfo=UTC))
     assert outcome.task_states["a"] == TaskInstanceState.FAILED
     assert outcome.task_states["c"] == TaskInstanceState.UPSTREAM_FAILED
 
@@ -281,7 +280,7 @@ def test_dag_decorator_builds_dag() -> None:
 
     workflow = build()
     assert workflow.dag_id == "decorated"
-    assert workflow.test(datetime(2026, 7, 6, tzinfo=timezone.utc)).success
+    assert workflow.test(datetime(2026, 7, 6, tzinfo=UTC)).success
 
 
 def test_quant_data_task_uses_data_interval_and_idempotent_partition(tmp_path) -> None:
@@ -314,7 +313,7 @@ def test_quant_data_task_uses_data_interval_and_idempotent_partition(tmp_path) -
 
         fetch()
 
-    logical_date = datetime(2026, 7, 6, tzinfo=timezone.utc)
+    logical_date = datetime(2026, 7, 6, tzinfo=UTC)
     first = workflow.test(logical_date)
     second = workflow.test(logical_date)
     assert first.success and second.success

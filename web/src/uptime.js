@@ -1,3 +1,4 @@
+import { dateTimestamp, displayDate } from "./time.js";
 import { workflowHistoryRunHref } from "./listRoute.js";
 
 export const uptimePeriods = {
@@ -22,7 +23,7 @@ export function saveRecentHours(storage, value) {
 }
 export const dailyUptime = period => period === "week" || period === "month";
 export function uptimeSlotKey(slot, period) {
-  return period === "recent" ? String(Math.floor(Date.parse(slot.start_at) / 1800000)) : slot.start_at;
+  return period === "recent" ? String(Math.floor(displayDate(slot.start_at).getTime() / 1800000)) : slot.start_at;
 }
 
 export const uptimeStates = {
@@ -105,12 +106,17 @@ export function uptimeUrl(dagIds, day, period = "day", hours = 24) {
   const bounds = periodBounds(day, period);
   if (!bounds || !ids.length) return null;
   const params = new URLSearchParams({
-    start_at: bounds.start.toISOString(),
-    end_at: bounds.end.toISOString(),
+    start_at: dateTimestamp(bounds.start),
+    end_at: dateTimestamp(bounds.end),
   });
   if (period !== "day") {
     params.set("granularity", "day");
-    params.set("timezone", new Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+    let edge = bounds.start;
+    while (edge < bounds.end) {
+      params.append("day_boundaries", dateTimestamp(edge));
+      edge = localDate(edge.getFullYear(), edge.getMonth(), edge.getDate() + 1);
+    }
+    params.append("day_boundaries", dateTimestamp(bounds.end));
   }
   ids.forEach((id) => params.append("dag_id", id));
   return `/api/workflows/uptime?${params}`;
@@ -119,13 +125,13 @@ export function uptimeUrl(dagIds, day, period = "day", hours = 24) {
 export function slotTime(value) {
   return new Intl.DateTimeFormat("zh-CN", {
     hour: "2-digit", minute: "2-digit", hour12: false,
-  }).format(new Date(value));
+  }).format(displayDate(value));
 }
 
 export function uptimeRangeLabel(start, end) {
   const format = value => new Intl.DateTimeFormat("zh-CN", {
     month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
-  }).format(new Date(value));
+  }).format(displayDate(value));
   return `${format(start)} — ${format(end)}`;
 }
 
@@ -135,10 +141,10 @@ export function uptimeTicks(slots, period) {
     ...(period === "recent" ? { month: "2-digit", day: "2-digit" } : {}),
     hour: "2-digit", minute: "2-digit", hour12: false,
   });
-  const label = value => format.format(new Date(value));
+  const label = value => format.format(displayDate(value));
   const indices = slots.length < 8 ? [0] : [...new Set([0, 0.25, 0.5, 0.75].map(fraction => Math.floor(slots.length * fraction)))];
   const end = slots.at(-1).end_at;
-  const suffix = period !== "recent" && localDay(new Date(end)) !== localDay(new Date(slots[0].start_at)) ? ` (${localDay(new Date(end)).slice(5)})` : "";
+  const suffix = period !== "recent" && localDay(displayDate(end)) !== localDay(displayDate(slots[0].start_at)) ? ` (${localDay(displayDate(end)).slice(5)})` : "";
   return [...indices.map(index => ({ key: slots[index].start_at, position: index / slots.length * 100, label: label(slots[index].start_at) })),
     { key: "end", position: 100, label: label(end) + suffix }];
 }
@@ -149,7 +155,7 @@ export function createSlotDescriber(period = "day") {
   const format = new Intl.DateTimeFormat("zh-CN", daily
     ? { year: "numeric", month: "2-digit", day: "2-digit", weekday: "short" }
     : { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
-  const local = value => format.format(new Date(value));
+  const local = value => format.format(displayDate(value));
   return slot => {
     const range = daily ? local(slot.start_at) : `${local(slot.start_at)} — ${local(slot.end_at)}`;
     const parts = [range, uptimeStates[slot.state] || "未知"];

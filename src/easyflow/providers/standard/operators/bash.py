@@ -56,22 +56,21 @@ class BashOperator(BaseOperator):
             if self.cwd is None
             else nullcontext(self.cwd)
         )
-        with directory as cwd:
-            with subprocess.Popen(
-                [bash, "-c", self.bash_command],
-                cwd=cwd,
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
-            ) as process:
-                assert process.stdout is not None
-                last_line = ""
-                for line in process.stdout:
-                    print(line, end="", flush=True)
-                    last_line = line.rstrip("\r\n")
-                returncode = process.wait()
+        with directory as cwd, subprocess.Popen(
+            [bash, "-c", self.bash_command],
+            cwd=cwd,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        ) as process:
+            assert process.stdout is not None
+            last_line = ""
+            for line in process.stdout:
+                print(line, end="", flush=True)
+                last_line = line.rstrip("\r\n")
+            returncode = process.wait()
         if returncode in self.skip_on_exit_code:
             raise AirflowSkipException(
                 f"Bash command skipped with exit code {returncode}."

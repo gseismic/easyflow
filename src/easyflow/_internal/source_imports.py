@@ -73,7 +73,7 @@ class _LocalSourceLoader(SourceFileLoader):
         if self.finder.dependencies.setdefault(self.path, dependency) != dependency:
             raise ValueError(f"解析期间本地依赖已改变：{self.path}")
         module.__easyflow_source_sha256__ = digest
-        exec(self.source_to_code(source, self.path), module.__dict__)
+        exec(self.source_to_code(source, self.path), module.__dict__)  # noqa: S102 - 加载刚计算指纹的模块源码。
 
 
 def _detach_module(name: str, module: ModuleType) -> ModuleType | None:

@@ -10,10 +10,13 @@ import traceback
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta, timezone, tzinfo
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from easyflow._internal.timestamp_migration import migrate_timestamps
+from easyflow._time import now_us as _utc_now
+from easyflow._time import timestamp_us, utc_datetime
 
 try:
     import fcntl
@@ -26,11 +29,10 @@ from easyflow.sdk.exceptions import (
     XComValueTooLargeError,
 )
 from easyflow.sdk.states import DagRunState, TaskInstanceState
-
 from easyflow.sdk.xcom import encode_xcom
 
 MAX_XCOM_BYTES = 1_048_576
-_SCHEMA_VERSION = 3
+_SCHEMA_VERSION = 4
 
 
 class DagRunCapacityError(StateConflictError):
@@ -60,7 +62,7 @@ class BackfillRunNotEligible(StateConflictError):
 @dataclass(frozen=True)
 class SchedulerFence:
     owner: str
-    started_at: datetime
+    started_at: int
     started_monotonic: float
 
 
@@ -69,7 +71,7 @@ CREATE TABLE IF NOT EXISTS dag_definition (
     dag_id TEXT PRIMARY KEY,
     definition_hash TEXT NOT NULL,
     file_path TEXT,
-    parsed_at TEXT NOT NULL
+    parsed_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS runtime_config (
@@ -86,16 +88,16 @@ CREATE TABLE IF NOT EXISTS dag_run (
     dag_id TEXT NOT NULL,
     run_id TEXT NOT NULL,
     run_type TEXT NOT NULL,
-    logical_date TEXT NOT NULL,
-    data_interval_start TEXT NOT NULL,
-    data_interval_end TEXT NOT NULL,
+    logical_date INTEGER NOT NULL,
+    data_interval_start INTEGER NOT NULL,
+    data_interval_end INTEGER NOT NULL,
     state TEXT NOT NULL,
     definition_hash TEXT,
     backfill_id TEXT,
     backfill_max_active_runs INTEGER,
-    queued_at TEXT NOT NULL,
-    start_date TEXT,
-    end_date TEXT,
+    queued_at INTEGER NOT NULL,
+    start_date INTEGER,
+    end_date INTEGER,
     conf_json TEXT,
     PRIMARY KEY (dag_id, run_id)
 );
@@ -122,7 +124,7 @@ ON dag_run(dag_id, logical_date);
 
 CREATE TABLE IF NOT EXISTS schedule_cursor (
     dag_id TEXT PRIMARY KEY,
-    logical_date TEXT NOT NULL
+    logical_date INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS task_instance (
@@ -132,14 +134,14 @@ CREATE TABLE IF NOT EXISTS task_instance (
     map_index INTEGER NOT NULL DEFAULT -1,
     state TEXT,
     try_number INTEGER NOT NULL DEFAULT 0,
-    queued_at TEXT,
-    started_at TEXT,
-    ended_at TEXT,
-    next_retry_at TEXT,
+    queued_at INTEGER,
+    started_at INTEGER,
+    ended_at INTEGER,
+    next_retry_at INTEGER,
     executor_id TEXT,
     worker_pid INTEGER,
-    lease_expires_at TEXT,
-    last_heartbeat_at TEXT,
+    lease_expires_at INTEGER,
+    last_heartbeat_at INTEGER,
     PRIMARY KEY (dag_id, run_id, task_id, map_index),
     FOREIGN KEY (dag_id, run_id) REFERENCES dag_run(dag_id, run_id)
 );
@@ -154,8 +156,8 @@ CREATE TABLE IF NOT EXISTS task_try (
     map_index INTEGER NOT NULL DEFAULT -1,
     try_number INTEGER NOT NULL,
     state TEXT NOT NULL,
-    started_at TEXT,
-    ended_at TEXT,
+    started_at INTEGER,
+    ended_at INTEGER,
     log_path TEXT,
     error_code TEXT,
     error_message TEXT,
@@ -166,12 +168,12 @@ CREATE TABLE IF NOT EXISTS task_try (
         REFERENCES task_instance(dag_id, run_id, task_id, map_index)
 );
 
--- 未结束或 SQLite 无法解析的 ISO 时间保留为候选，再由读取端精确判断。
+-- 尚未结束的运行也参与窗口查询。
 CREATE INDEX IF NOT EXISTS ix_task_try_uptime_end
-ON task_try(dag_id, COALESCE(julianday(ended_at), 1e100));
+ON task_try(dag_id, COALESCE(ended_at, 1e100));
 
 CREATE INDEX IF NOT EXISTS ix_dag_run_uptime_end
-ON dag_run(dag_id, COALESCE(julianday(end_date), 1e100));
+ON dag_run(dag_id, COALESCE(end_date, 1e100));
 
 CREATE TABLE IF NOT EXISTS xcom (
     dag_id TEXT NOT NULL,
@@ -180,7 +182,7 @@ CREATE TABLE IF NOT EXISTS xcom (
     map_index INTEGER NOT NULL DEFAULT -1,
     key TEXT NOT NULL,
     value_json TEXT NOT NULL,
-    created_at TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
     PRIMARY KEY (dag_id, run_id, task_id, map_index, key),
     FOREIGN KEY (dag_id, run_id, task_id, map_index)
         REFERENCES task_instance(dag_id, run_id, task_id, map_index)
@@ -189,8 +191,8 @@ CREATE TABLE IF NOT EXISTS xcom (
 CREATE TABLE IF NOT EXISTS scheduler_lease (
     lease_id TEXT PRIMARY KEY CHECK (lease_id = 'singleton'),
     owner TEXT NOT NULL,
-    lease_expires_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    lease_expires_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS task_heartbeat (
@@ -199,7 +201,7 @@ CREATE TABLE IF NOT EXISTS task_heartbeat (
     task_id TEXT NOT NULL,
     map_index INTEGER NOT NULL DEFAULT -1,
     try_number INTEGER NOT NULL,
-    heartbeat_at TEXT NOT NULL,
+    heartbeat_at INTEGER NOT NULL,
     worker_pid INTEGER,
     PRIMARY KEY (dag_id, run_id, task_id, map_index, try_number)
 );
@@ -207,11 +209,11 @@ CREATE TABLE IF NOT EXISTS task_heartbeat (
 CREATE TABLE IF NOT EXISTS backfill (
     backfill_id TEXT PRIMARY KEY,
     dag_id TEXT NOT NULL,
-    start_logical_date TEXT NOT NULL,
-    end_logical_date TEXT NOT NULL,
+    start_logical_date INTEGER NOT NULL,
+    end_logical_date INTEGER NOT NULL,
     reprocessing_behavior TEXT NOT NULL,
     max_active_runs INTEGER,
-    created_at TEXT NOT NULL
+    created_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS audit_log (
@@ -221,11 +223,11 @@ CREATE TABLE IF NOT EXISTS audit_log (
     run_id TEXT,
     task_id TEXT,
     payload_json TEXT,
-    created_at TEXT NOT NULL
+    created_at INTEGER NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS ix_audit_run_failure_time
-ON audit_log(dag_id, COALESCE(julianday(created_at), 1e100))
+ON audit_log(dag_id, COALESCE(created_at, 1e100))
 WHERE action IN ('dag_definition_changed', 'dag_run_failed');
 
 CREATE INDEX IF NOT EXISTS ix_audit_run_failure_identity
@@ -349,9 +351,9 @@ class SQLiteStateStore:
         dag: Any,
         run_id: str,
         run_type: str,
-        logical_date: datetime,
-        data_interval_start: datetime,
-        data_interval_end: datetime,
+        logical_date: int | datetime,
+        data_interval_start: int | datetime,
+        data_interval_end: int | datetime,
         definition_hash: str,
         file_path: str | None,
         conf: dict[str, Any] | None = None,
@@ -388,12 +390,12 @@ class SQLiteStateStore:
                         "AND (run_type = 'scheduled' OR "
                         "(run_type = 'backfill' AND logical_date <= ?))"
                     )
-                    params.append(_iso(logical_date))
+                    params.append(timestamp_us(logical_date))
                 else:
                     query += (
                         "AND run_type IN ('scheduled', 'backfill') AND logical_date = ?"
                     )
-                    params.append(_iso(logical_date))
+                    params.append(timestamp_us(logical_date))
                 if connection.execute(query + " LIMIT 1", params).fetchone():
                     raise ScheduledRunExists(
                         f"scheduled DagRun 已存在: {dag.dag_id}/{logical_date}"
@@ -401,7 +403,7 @@ class SQLiteStateStore:
             if run_type == "backfill" and reprocessing_behavior is not None:
                 latest = connection.execute(
                     "SELECT state FROM dag_run WHERE dag_id = ? AND logical_date = ? ORDER BY queued_at DESC, rowid DESC LIMIT 1",
-                    (dag.dag_id, _iso(logical_date)),
+                    (dag.dag_id, timestamp_us(logical_date)),
                 ).fetchone()
                 eligible = (
                     latest is None
@@ -455,23 +457,22 @@ class SQLiteStateStore:
                 INSERT INTO dag_run(
                     dag_id, run_id, run_type, logical_date, data_interval_start,
                     data_interval_end, state, definition_hash, backfill_id, queued_at,
-                    conf_json, logical_timezone, backfill_max_active_runs
+                    conf_json, backfill_max_active_runs
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     dag.dag_id,
                     run_id,
                     run_type,
-                    _iso(logical_date),
-                    _iso(data_interval_start),
-                    _iso(data_interval_end),
+                    timestamp_us(logical_date),
+                    timestamp_us(data_interval_start),
+                    timestamp_us(data_interval_end),
                     DagRunState.QUEUED.value,
                     definition_hash,
                     backfill_id,
                     now,
                     json.dumps(conf or {}, ensure_ascii=False),
-                    _timezone_id(logical_date),
                     (max_active_runs if max_active_runs is not None else -1)
                     if run_type == "backfill"
                     else None,
@@ -493,8 +494,8 @@ class SQLiteStateStore:
         *,
         backfill_id: str,
         dag_id: str,
-        start_logical_date: datetime,
-        end_logical_date: datetime,
+        start_logical_date: int | datetime,
+        end_logical_date: int | datetime,
         reprocessing_behavior: str,
         max_active_runs: int | None,
     ) -> None:
@@ -511,8 +512,8 @@ class SQLiteStateStore:
                 (
                     backfill_id,
                     dag_id,
-                    _iso(start_logical_date),
-                    _iso(end_logical_date),
+                    timestamp_us(start_logical_date),
+                    timestamp_us(end_logical_date),
                     reprocessing_behavior,
                     max_active_runs,
                     now,
@@ -523,11 +524,11 @@ class SQLiteStateStore:
         self,
         *,
         dag_id: str,
-        logical_date: datetime,
+        logical_date: int | datetime,
         run_type: str | None = None,
     ) -> bool:
         query = "SELECT 1 FROM dag_run WHERE dag_id = ? AND logical_date = ?"
-        params: list[Any] = [dag_id, _iso(logical_date)]
+        params: list[Any] = [dag_id, timestamp_us(logical_date)]
         if run_type is not None:
             query += " AND run_type = ?"
             params.append(run_type)
@@ -545,12 +546,12 @@ class SQLiteStateStore:
                 "UNION ALL SELECT logical_date FROM schedule_cursor WHERE dag_id = ?)",
                 (dag_id, dag_id),
             ).fetchone()
-        return None if row is None or row[0] is None else datetime.fromisoformat(row[0])
+        return None if row is None or row[0] is None else utc_datetime(row[0])
 
     def advance_schedule_cursor(
         self,
         dag_id: str,
-        logical_date: datetime,
+        logical_date: int | datetime,
         *,
         scheduler_fence: SchedulerFence | None = None,
     ) -> None:
@@ -561,31 +562,31 @@ class SQLiteStateStore:
                 "INSERT INTO schedule_cursor(dag_id, logical_date) VALUES (?, ?) "
                 "ON CONFLICT(dag_id) DO UPDATE SET "
                 "logical_date = MAX(logical_date, excluded.logical_date)",
-                (dag_id, _iso(logical_date)),
+                (dag_id, timestamp_us(logical_date)),
             )
 
     def backfilled_logical_dates(
-        self, dag_id: str, start: datetime, end: datetime
-    ) -> set[str]:
+        self, dag_id: str, start: datetime, end: datetime, *, limit: int = -1
+    ) -> set[int]:
         with self._connect() as connection:
             rows = connection.execute(
                 "SELECT DISTINCT logical_date FROM dag_run WHERE dag_id = ? "
-                "AND run_type = 'backfill' AND logical_date BETWEEN ? AND ?",
-                (dag_id, _iso(start), _iso(end)),
+                "AND run_type = 'backfill' AND logical_date BETWEEN ? AND ? ORDER BY logical_date LIMIT ?",
+                (dag_id, timestamp_us(start), timestamp_us(end), limit),
             ).fetchall()
         return {row[0] for row in rows}
 
     def latest_dag_run_states_for_range(
         self, *, dag_id: str, start: datetime, end: datetime
-    ) -> dict[str, DagRunState]:
+    ) -> dict[int, DagRunState]:
         with self._connect() as connection:
             rows = connection.execute(
                 "SELECT logical_date, state FROM dag_run WHERE dag_id = ? "
                 "AND logical_date BETWEEN ? AND ? "
                 "ORDER BY queued_at DESC, rowid DESC",
-                (dag_id, _iso(start), _iso(end)),
+                (dag_id, timestamp_us(start), timestamp_us(end)),
             ).fetchall()
-        latest: dict[str, DagRunState] = {}
+        latest: dict[int, DagRunState] = {}
         for logical_date, state in rows:
             latest.setdefault(logical_date, DagRunState(state))
         return latest
@@ -594,7 +595,7 @@ class SQLiteStateStore:
         self,
         *,
         dag_id: str,
-        logical_date: datetime,
+        logical_date: int | datetime,
     ) -> DagRunState | None:
         with self._connect() as connection:
             row = connection.execute(
@@ -605,7 +606,7 @@ class SQLiteStateStore:
                 ORDER BY queued_at DESC, rowid DESC
                 LIMIT 1
                 """,
-                (dag_id, _iso(logical_date)),
+                (dag_id, timestamp_us(logical_date)),
             ).fetchone()
         return None if row is None else DagRunState(row[0])
 
@@ -615,8 +616,8 @@ class SQLiteStateStore:
         dag_id: str,
         run_id: str,
         task_id: str,
-        logical_date: datetime,
-    ) -> "PreviousTaskRecord":
+        logical_date: int | datetime,
+    ) -> PreviousTaskRecord:
         with self._connect() as connection:
             row = connection.execute(
                 """
@@ -633,7 +634,7 @@ class SQLiteStateStore:
                 ORDER BY dr.logical_date DESC, dr.queued_at DESC
                 LIMIT 1
                 """,
-                (dag_id, run_id, _iso(logical_date), task_id),
+                (dag_id, run_id, timestamp_us(logical_date), task_id),
             ).fetchone()
         if row is None:
             return PreviousTaskRecord(exists=False, run_id=None, state=None)
@@ -676,14 +677,14 @@ class SQLiteStateStore:
             row = connection.execute(
                 "SELECT file_path FROM dag_definition WHERE dag_id = ?", (dag_id,)
             ).fetchone()
-        return Path(row[0]) if row and row[0] else None
+        return Path(row[0]) if row and row[0] is not None else None
 
-    def get_dag_run(self, dag_id: str, run_id: str) -> "DagRunRecord | None":
+    def get_dag_run(self, dag_id: str, run_id: str) -> DagRunRecord | None:
         with self._connect() as connection:
             row = connection.execute(
                 """
                 SELECT dag_id, run_id, run_type, logical_date, data_interval_start,
-                       data_interval_end, state, definition_hash, conf_json, logical_timezone
+                       data_interval_end, state, definition_hash, conf_json
                 FROM dag_run
                 WHERE dag_id = ? AND run_id = ?
                 """,
@@ -785,15 +786,13 @@ class SQLiteStateStore:
         run_id: str,
         task_id: str,
         *,
-        now: datetime | None = None,
+        now: int | datetime | None = None,
         scheduler_fence: SchedulerFence | None = None,
     ) -> bool:
         """记录最近一次尝试进入执行队列的时间；重复扫描不覆盖排队起点。"""
-        if now is not None and now.tzinfo is None:
-            raise ValueError("now 必须带时区。")
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            current = now or datetime.now(UTC)
+            current = timestamp_us(now) if now is not None else _utc_now()
             _assert_scheduler_lease(connection, scheduler_fence)
             if _is_dag_paused(connection, dag_id):
                 raise DagPaused(f"DAG {dag_id!r} 已暂停。")
@@ -815,14 +814,14 @@ class SQLiteStateStore:
             state, retry_at = row
             if state not in (None, "scheduled", "queued", "up_for_retry"):
                 return False
-            if state == "up_for_retry" and retry_at and datetime.fromisoformat(retry_at) > current:
+            if state == "up_for_retry" and retry_at is not None and retry_at > current:
                 return False
             connection.execute(
                 "UPDATE task_instance SET state = 'queued', "
                 "queued_at = CASE WHEN state = 'queued' THEN COALESCE(queued_at, ?) "
                 "ELSE ? END, started_at = NULL, ended_at = NULL, next_retry_at = NULL "
                 "WHERE dag_id = ? AND run_id = ? AND task_id = ? AND map_index = -1",
-                (_iso(current), _iso(current), dag_id, run_id, task_id),
+                (current, current, dag_id, run_id, task_id),
             )
         return True
 
@@ -834,24 +833,17 @@ class SQLiteStateStore:
         *,
         owner: str | None = None,
         lease_seconds: int = 30,
-        now: datetime | None = None,
+        now: int | datetime | None = None,
         scheduler_fence: SchedulerFence | None = None,
         max_active_tasks: int | None = None,
     ) -> int | None:
         if max_active_tasks is not None and max_active_tasks < 1:
             raise ValueError("max_active_tasks 必须大于 0。")
-        current = now or datetime.now(timezone.utc)
-        if current.tzinfo is None:
-            raise ValueError("now 必须带时区。")
         owner = owner or f"runner-{os.getpid()}"
-        now_iso = _iso(current)
-        lease_until = _iso(current + timedelta(seconds=lease_seconds))
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            if now is None:
-                current = datetime.now(timezone.utc)
-                now_iso = _iso(current)
-                lease_until = _iso(current + timedelta(seconds=lease_seconds))
+            now_us = timestamp_us(now) if now is not None else _utc_now()
+            lease_until = now_us + round(lease_seconds * 1_000_000)
             _assert_scheduler_lease(connection, scheduler_fence)
             if _is_dag_paused(connection, dag_id):
                 raise DagPaused(f"DAG {dag_id!r} 已暂停。")
@@ -876,8 +868,8 @@ class SQLiteStateStore:
             state, try_number, next_retry_at = row
             if (
                 state == TaskInstanceState.UP_FOR_RETRY.value
-                and next_retry_at
-                and next_retry_at > now_iso
+                and next_retry_at is not None
+                and next_retry_at > now_us
             ):
                 return None
             if state == TaskInstanceState.SUCCESS.value:
@@ -897,7 +889,7 @@ class SQLiteStateStore:
             running = connection.execute(
                 "SELECT COUNT(*) FROM task_instance WHERE state = 'running' "
                 "AND (lease_expires_at IS NULL OR lease_expires_at > ?)",
-                (now_iso,),
+                (now_us,),
             ).fetchone()[0]
             if running >= (capacity[0] if capacity else 1):
                 raise TaskCapacityFull("实例任务并发已达到上限。")
@@ -906,7 +898,7 @@ class SQLiteStateStore:
                     "SELECT COUNT(*) FROM task_instance WHERE dag_id = ? AND run_id = ? "
                     "AND state = 'running' "
                     "AND (lease_expires_at IS NULL OR lease_expires_at > ?)",
-                    (dag_id, run_id, now_iso),
+                    (dag_id, run_id, now_us),
                 ).fetchone()[0]
                 if run_running >= max_active_tasks:
                     raise TaskCapacityFull(
@@ -933,13 +925,13 @@ class SQLiteStateStore:
                 (
                     TaskInstanceState.RUNNING.value,
                     next_try,
-                    now_iso,
-                    now_iso,
-                    now_iso,
+                    now_us,
+                    now_us,
+                    now_us,
                     owner,
                     os.getpid(),
                     lease_until,
-                    now_iso,
+                    now_us,
                     dag_id,
                     run_id,
                     task_id,
@@ -963,7 +955,7 @@ class SQLiteStateStore:
                     task_id,
                     next_try,
                     TaskInstanceState.RUNNING.value,
-                    now_iso,
+                    now_us,
                 ),
             )
             connection.execute(
@@ -976,17 +968,17 @@ class SQLiteStateStore:
                 DO UPDATE SET heartbeat_at = excluded.heartbeat_at,
                               worker_pid = excluded.worker_pid
                 """,
-                (dag_id, run_id, task_id, next_try, now_iso, os.getpid()),
+                (dag_id, run_id, task_id, next_try, now_us, os.getpid()),
             )
         return next_try
 
-    def task_retry_at(self, dag_id: str, run_id: str, task_id: str) -> datetime | None:
+    def task_retry_at(self, dag_id: str, run_id: str, task_id: str) -> int | None:
         with self._connect() as connection:
             row = connection.execute(
                 "SELECT next_retry_at FROM task_instance WHERE dag_id = ? AND run_id = ? AND task_id = ?",
                 (dag_id, run_id, task_id),
             ).fetchone()
-        return datetime.fromisoformat(row[0]) if row and row[0] else None
+        return row[0] if row else None
 
     def task_try_number(self, dag_id: str, run_id: str, task_id: str) -> int:
         with self._connect() as connection:
@@ -1009,21 +1001,14 @@ class SQLiteStateStore:
         owner: str | None = None,
         worker_pid: int | None = None,
         lease_seconds: int = 30,
-        now: datetime | None = None,
+        now: int | datetime | None = None,
     ) -> bool:
-        current = now or datetime.now(timezone.utc)
-        if current.tzinfo is None:
-            raise ValueError("now 必须带时区。")
         owner = owner or f"runner-{os.getpid()}"
         worker_pid = os.getpid() if worker_pid is None else worker_pid
-        now_iso = _iso(current)
-        lease_until = _iso(current + timedelta(seconds=lease_seconds))
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            if now is None:
-                current = datetime.now(UTC)
-                now_iso = _iso(current)
-                lease_until = _iso(current + timedelta(seconds=lease_seconds))
+            now_us = timestamp_us(now) if now is not None else _utc_now()
+            lease_until = now_us + round(lease_seconds * 1_000_000)
             updated = connection.execute(
                 """
                 UPDATE task_instance
@@ -1035,7 +1020,7 @@ class SQLiteStateStore:
                 """,
                 (
                     lease_until,
-                    now_iso,
+                    now_us,
                     dag_id,
                     run_id,
                     task_id,
@@ -1043,7 +1028,7 @@ class SQLiteStateStore:
                     try_number,
                     owner,
                     worker_pid,
-                    now_iso,
+                    now_us,
                 ),
             ).rowcount
             if updated != 1:
@@ -1058,7 +1043,7 @@ class SQLiteStateStore:
                 DO UPDATE SET heartbeat_at = excluded.heartbeat_at,
                               worker_pid = excluded.worker_pid
                 """,
-                (dag_id, run_id, task_id, try_number, now_iso, worker_pid),
+                (dag_id, run_id, task_id, try_number, now_us, worker_pid),
             )
         return True
 
@@ -1165,8 +1150,7 @@ class SQLiteStateStore:
         retry_factor: float = 1.0,
         max_retry_delay: timedelta | None = None,
     ) -> TaskInstanceState:
-        current = datetime.now(timezone.utc)
-        now = _iso(current)
+        now = _utc_now()
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
@@ -1184,7 +1168,7 @@ class SQLiteStateStore:
                 else TaskInstanceState.FAILED
             )
             next_retry = (
-                _retry_at(current, attempt, retry_delay, retry_factor, max_retry_delay)
+                _retry_at(now, attempt, retry_delay, retry_factor, max_retry_delay)
                 if next_state == TaskInstanceState.UP_FOR_RETRY
                 else None
             )
@@ -1242,17 +1226,14 @@ class SQLiteStateStore:
         run_id: str,
         task_id: str,
         retries: int,
-        now: datetime | None = None,
+        now: int | datetime | None = None,
         retry_delay: timedelta = timedelta(0),
         retry_factor: float = 1.0,
         max_retry_delay: timedelta | None = None,
         worker_exit: tuple[int, int] | None = None,
         expected_try_number: int | None = None,
     ) -> TaskInstanceState | None:
-        current = now or datetime.now(timezone.utc)
-        if current.tzinfo is None:
-            raise ValueError("now 必须带时区。")
-        now_iso = _iso(current)
+        current = timestamp_us(now) if now is not None else _utc_now()
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
@@ -1280,7 +1261,7 @@ class SQLiteStateStore:
             else:
                 if (
                     lease_expires_at is None
-                    or datetime.fromisoformat(lease_expires_at) > current
+                    or lease_expires_at > current
                 ):
                     return None
                 message = "Task lease expired before success/failure commit."
@@ -1315,7 +1296,7 @@ class SQLiteStateStore:
                 """,
                 (
                     next_state.value,
-                    now_iso,
+                    current,
                     next_retry,
                     dag_id,
                     run_id,
@@ -1336,7 +1317,7 @@ class SQLiteStateStore:
                 """,
                 (
                     TaskInstanceState.FAILED.value,
-                    now_iso,
+                    current,
                     "TASK_PROCESS_LOST",
                     message,
                     dag_id,
@@ -1363,7 +1344,7 @@ class SQLiteStateStore:
                         },
                         ensure_ascii=False,
                     ),
-                    now_iso,
+                    current,
                 ),
             )
         return next_state
@@ -1373,15 +1354,15 @@ class SQLiteStateStore:
         *,
         dag: Any,
         run_id: str,
-        now: datetime | None = None,
+        now: int | datetime | None = None,
     ) -> dict[str, RecoveredTask]:
-        current = now or datetime.now(UTC)
+        current = timestamp_us(now) if now is not None else _utc_now()
         with self._connect() as connection:
             expired = connection.execute(
                 "SELECT task_id, try_number, worker_pid FROM task_instance "
                 "WHERE dag_id = ? AND run_id = ? AND map_index = -1 AND state = 'running' "
                 "AND lease_expires_at <= ?",
-                (dag.dag_id, run_id, _iso(current)),
+                (dag.dag_id, run_id, current),
             ).fetchall()
         recovered = {}
         for task_id, try_number, worker_pid in expired:
@@ -1506,20 +1487,12 @@ class SQLiteStateStore:
         *,
         owner: str,
         lease_seconds: int = 30,
-        now: datetime | None = None,
-    ) -> "SchedulerLeaseResult":
-        current = now or datetime.now(timezone.utc)
-        if current.tzinfo is None:
-            raise ValueError("now 必须带时区。")
-        expires_at = current + timedelta(seconds=lease_seconds)
-        current_iso = _iso(current)
-        expires_iso = _iso(expires_at)
+        now: int | datetime | None = None,
+    ) -> SchedulerLeaseResult:
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            if now is None:
-                current = datetime.now(timezone.utc)
-                current_iso = _iso(current)
-                expires_iso = _iso(current + timedelta(seconds=lease_seconds))
+            current = timestamp_us(now) if now is not None else _utc_now()
+            expires_us = current + round(lease_seconds * 1_000_000)
             row = connection.execute(
                 """
                 SELECT owner, lease_expires_at
@@ -1533,13 +1506,13 @@ class SQLiteStateStore:
                     INSERT INTO scheduler_lease(lease_id, owner, lease_expires_at, updated_at)
                     VALUES ('singleton', ?, ?, ?)
                     """,
-                    (owner, expires_iso, current_iso),
+                    (owner, expires_us, current),
                 )
-                return SchedulerLeaseResult(True, owner, expires_iso)
+                return SchedulerLeaseResult(True, owner, expires_us)
             existing_owner, existing_expires = row
             if (
                 existing_owner != owner
-                and datetime.fromisoformat(existing_expires) > current
+                and existing_expires > current
             ):
                 return SchedulerLeaseResult(False, existing_owner, existing_expires)
             connection.execute(
@@ -1548,24 +1521,24 @@ class SQLiteStateStore:
                 SET owner = ?, lease_expires_at = ?, updated_at = ?
                 WHERE lease_id = 'singleton'
                 """,
-                (owner, expires_iso, current_iso),
+                (owner, expires_us, current),
             )
-            return SchedulerLeaseResult(True, owner, expires_iso)
+            return SchedulerLeaseResult(True, owner, expires_us)
 
     def renew_scheduler_lease(
-        self, *, owner: str, lease_seconds: int, now: datetime | None = None
+        self, *, owner: str, lease_seconds: int, now: int | datetime | None = None
     ) -> bool:
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            current = now or datetime.now(timezone.utc)
+            current = timestamp_us(now) if now is not None else _utc_now()
             updated = connection.execute(
                 "UPDATE scheduler_lease SET lease_expires_at = ?, updated_at = ? "
                 "WHERE lease_id = 'singleton' AND owner = ? AND lease_expires_at > ?",
                 (
-                    _iso(current + timedelta(seconds=lease_seconds)),
-                    _iso(current),
+                    current + round(lease_seconds * 1_000_000),
+                    current,
                     owner,
-                    _iso(current),
+                    current,
                 ),
             ).rowcount
         return updated == 1
@@ -1592,13 +1565,13 @@ class SQLiteStateStore:
             if name in present or (dag_id is not None and name != dag_id):
                 continue
             path = Path(file_path)
-            if not path.is_relative_to(root) or path.exists():
+            if not path.is_relative_to(root):
                 continue
             with self.run_lock(name, run_id) as acquired:
-                if acquired and not path.exists():
+                if acquired:
                     self.fail_dag_run_definition_changed(
                         dag_id=name, run_id=run_id, expected_hash=digest,
-                        actual_hash="<missing>", scheduler_fence=scheduler_fence,
+                        actual_hash="<missing>", scheduler_fence=scheduler_fence, missing_source=path,
                     )
 
     def fail_dag_run_definition_changed(
@@ -1609,6 +1582,7 @@ class SQLiteStateStore:
         expected_hash: str | None,
         actual_hash: str,
         scheduler_fence: SchedulerFence | None = None,
+        missing_source: Path | None = None,
     ) -> bool:
         """结束定义失配运行；仍有运行中任务持有租约时返回 False，等待再次扫描。"""
         payload = {
@@ -1619,6 +1593,20 @@ class SQLiteStateStore:
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             _assert_scheduler_lease(connection, scheduler_fence)
+            if missing_source is not None:
+                current_path = connection.execute(
+                    "SELECT file_path FROM dag_definition WHERE dag_id=?", (dag_id,)
+                ).fetchone()
+                if current_path != (str(missing_source),):
+                    return False
+                try:
+                    missing_source.stat()
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    return False
+                else:
+                    return False
             now = _utc_now()
             # 使用持久化任务列表，覆盖新定义中已删除的任务；只终止失效租约。
             expired = connection.execute(
@@ -1695,7 +1683,7 @@ class SQLiteStateStore:
         dag_id: str,
         run_id: str,
         task_ids: list[str] | None = None,
-    ) -> "ClearTaskResult":
+    ) -> ClearTaskResult:
         with self._connect() as connection:
             connection.execute("BEGIN")
             return self._check_clear(connection, dag_id, run_id, task_ids, dry_run=True)
@@ -1709,7 +1697,7 @@ class SQLiteStateStore:
         actor: str = "cli",
         reason: str = "",
         check_definition: Callable[[], object] | None = None,
-    ) -> "ClearTaskResult":
+    ) -> ClearTaskResult:
         # 执行器在读取任务状态并派发时持有同一把锁，避免依据旧状态派发。
         with self.run_lock(dag_id, run_id) as acquired, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -1930,8 +1918,10 @@ class SQLiteStateStore:
             version = connection.execute("PRAGMA user_version").fetchone()[0]
             # 显式建库命令也可恢复缺失的表或索引。
             if version < _SCHEMA_VERSION or (repair and version == _SCHEMA_VERSION):
+                connection.execute("PRAGMA foreign_keys=OFF")
                 _migrate_schema(connection)
                 connection.commit()
+                connection.execute("PRAGMA foreign_keys=ON")
             yield connection
 
 
@@ -1954,8 +1944,6 @@ def _migrate_schema(connection: sqlite3.Connection) -> None:
     # 建表、兼容列及版本标记在同一写事务内完成。
     connection.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
     columns = {row[1] for row in connection.execute("PRAGMA table_info(dag_run)")}
-    if "logical_timezone" not in columns:
-        connection.execute("ALTER TABLE dag_run ADD COLUMN logical_timezone TEXT")
     if "backfill_max_active_runs" not in columns:
         connection.execute(
             "ALTER TABLE dag_run ADD COLUMN backfill_max_active_runs INTEGER"
@@ -1968,10 +1956,24 @@ def _migrate_schema(connection: sqlite3.Connection) -> None:
             "ALTER TABLE dag_definition ADD COLUMN max_active_runs INTEGER NOT NULL DEFAULT 1"
         )
     columns = {row[1] for row in connection.execute("PRAGMA table_info(task_instance)")}
-    if "retry_base" not in columns:
+    restore_retry_baselines = "retry_base" not in columns
+    if restore_retry_baselines:
         connection.execute(
             "ALTER TABLE task_instance ADD COLUMN retry_base INTEGER NOT NULL DEFAULT 0"
         )
+    if connection.execute("PRAGMA user_version").fetchone()[0] < 4:
+        migrate_timestamps(connection)
+        # 旧 CLI 批次元数据的 NULL 表示默认串行，独立创建且未登记批次的运行保留原策略。
+        connection.execute(
+            "UPDATE dag_run SET backfill_max_active_runs=1 WHERE run_type='backfill' "
+            "AND (backfill_max_active_runs IS NULL OR backfill_max_active_runs=-1) "
+            "AND EXISTS (SELECT 1 FROM backfill b WHERE b.backfill_id=dag_run.backfill_id "
+            "AND b.dag_id=dag_run.dag_id AND b.max_active_runs IS NULL)"
+        )
+        connection.execute("UPDATE backfill SET max_active_runs=1 WHERE max_active_runs IS NULL")
+        if connection.execute("SELECT 1 FROM sqlite_master WHERE name='web_session' AND type='table'").fetchone():
+            connection.execute("UPDATE web_session SET expires_at=expires_at * 1000000")
+    if restore_retry_baselines:
         _restore_retry_baselines(connection)
     connection.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
 
@@ -1981,13 +1983,12 @@ class DagRunRecord:
     dag_id: str
     run_id: str
     run_type: str
-    logical_date: str
-    data_interval_start: str
-    data_interval_end: str
+    logical_date: int
+    data_interval_start: int
+    data_interval_end: int
     state: str
     definition_hash: str | None
     conf_json: str | None
-    logical_timezone: str | None = None
 
 
 @dataclass(frozen=True)
@@ -2009,7 +2010,7 @@ class RecoveredTask:
 class SchedulerLeaseResult:
     acquired: bool
     owner: str
-    lease_expires_at: str
+    lease_expires_at: int
 
 
 @dataclass(frozen=True)
@@ -2026,29 +2027,18 @@ class ClearTaskResult:
     dry_run: bool
 
 
-def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
-def _iso(value: datetime) -> str:
-    if value.tzinfo is None:
-        raise ValueError("datetime 必须带时区。")
-    return value.astimezone(timezone.utc).isoformat()
-
-
 def _assert_scheduler_lease(
     connection: sqlite3.Connection, fence: SchedulerFence | None
 ) -> None:
     if fence is None:
         return
     current = max(
-        datetime.now(timezone.utc),
-        fence.started_at
-        + timedelta(seconds=time.monotonic() - fence.started_monotonic),
+        _utc_now(),
+        fence.started_at + round((time.monotonic() - fence.started_monotonic) * 1_000_000),
     )
     row = connection.execute(
         "SELECT 1 FROM scheduler_lease WHERE lease_id = 'singleton' AND owner = ? AND lease_expires_at > ?",
-        (fence.owner, _iso(current)),
+        (fence.owner, current),
     ).fetchone()
     if row is None:
         raise SchedulerLeaseLost("scheduler lease 已丢失，停止调度。")
@@ -2088,26 +2078,6 @@ def _restore_retry_baselines(connection: sqlite3.Connection) -> None:
     )
 
 
-def _timezone_id(value: datetime) -> str:
-    if value.tzinfo is None:
-        raise ValueError("datetime 必须带时区。")
-    key = getattr(value.tzinfo, "key", None) or getattr(value.tzinfo, "zone", None)
-    if key:
-        return f"zone:{key}"
-    return f"offset:{int(value.utcoffset().total_seconds())}"
-
-
-def run_timezone(value: str | None) -> tzinfo:
-    if value and value.startswith("zone:"):
-        try:
-            return ZoneInfo(value[5:])
-        except ZoneInfoNotFoundError as exc:
-            raise ValueError(f"运行时区不可用: {value[5:]}") from exc
-    if value and value.startswith("offset:"):
-        return timezone(timedelta(seconds=int(value[7:])))
-    return timezone.utc
-
-
 def task_retry_settings(
     dag: Any, task: Any
 ) -> tuple[timedelta, float, timedelta | None]:
@@ -2127,26 +2097,22 @@ def task_retry_settings(
 
 
 def _retry_at(
-    current: datetime,
+    current: int,
     attempt: int,
     delay: timedelta,
     factor: float,
     maximum: timedelta | None,
-) -> str:
-    try:
-        seconds = delay.total_seconds() * factor ** max(0, attempt - 1)
-    except OverflowError:
-        seconds = float("inf")
+) -> int:
+    microsecond = timedelta(microseconds=1)
+    limit = timestamp_us(datetime.max.replace(tzinfo=UTC)) - current
     if maximum is not None:
-        seconds = min(seconds, maximum.total_seconds())
-    seconds = max(
-        0,
-        min(
-            seconds,
-            (datetime.max.replace(tzinfo=timezone.utc) - current).total_seconds() - 1,
-        ),
-    )
-    return _iso(current + timedelta(seconds=seconds))
+        limit = min(limit, maximum // microsecond)
+    base = delay // microsecond
+    try:
+        elapsed = base if factor == 1 else base * factor ** max(0, attempt - 1)
+    except OverflowError:
+        elapsed = limit
+    return current + round(max(0, min(elapsed, limit)))
 
 
 def _json_dumps_xcom(value: Any) -> str:

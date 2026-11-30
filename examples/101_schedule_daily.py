@@ -1,7 +1,7 @@
 """每日定时：展示逻辑日期，也允许没有逻辑日期的手动运行。"""
 
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 if os.environ.get("EASYFLOW_EXAMPLE_ENGINE") == "airflow":
     from airflow.sdk import DAG, get_current_context, task
@@ -12,7 +12,7 @@ else:
 with DAG(
     "example_daily_schedule",
     schedule="@daily",
-    start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    start_date=datetime(2026, 1, 1, tzinfo=UTC),
     catchup=False,
     tags=["example", "schedule"],
 ) as dag:

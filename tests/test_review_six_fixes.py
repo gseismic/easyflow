@@ -13,6 +13,7 @@ from easyflow._internal.persistent_runner import PersistentDagRunner
 from easyflow._internal.scheduler import create_backfill, preview_backfill
 from easyflow._internal.schedules import backfill_intervals, scheduler_intervals
 from easyflow._internal.state_store import SQLiteStateStore
+from easyflow._time import timestamp_us
 from easyflow.cli import main
 from easyflow.providers.standard.operators.empty import EmptyOperator
 from easyflow.sdk import DAG
@@ -60,7 +61,7 @@ def test_definition_change_retires_expired_attempt_and_allows_clear(
         assert store.get_task_state("demo", "old", "removed").value == "running"
         with sqlite3.connect(store.path) as db:
             db.execute(
-                "UPDATE task_instance SET lease_expires_at = ?", (AT.isoformat(),)
+                "UPDATE task_instance SET lease_expires_at = ?", (timestamp_us(AT),)
             )
         result = runner.run_existing(changed, file_path=path, run_id="old")
     assert result.state.value == "failed"
@@ -121,8 +122,8 @@ def test_retry_clears_instance_end_but_preserves_attempt_history(tmp_path):
 
 
 @pytest.mark.parametrize("zone", [UTC, ZoneInfo("Asia/Shanghai")])
-def test_weekly_runs_on_sunday_in_dag_timezone(zone):
-    sunday = datetime(2026, 7, 5, tzinfo=zone)
+def test_weekly_runs_at_utc_sunday_with_any_input_zone(zone):
+    sunday = datetime(2026, 7, 5, tzinfo=UTC).astimezone(zone)
     dag = DAG(
         "weekly",
         schedule="@weekly",
@@ -326,8 +327,8 @@ def test_backfill_limits_apply_after_dag_bounds(tmp_path, zone):
         preview_backfill(
             dag=dag,
             store=store,
-            start_date=date(2026, 6, 29),
-            end_date=date(2026, 6, 30),
+            start_date=date(2026, 6, 28),
+            end_date=date(2026, 6, 29),
         )
         == []
     )

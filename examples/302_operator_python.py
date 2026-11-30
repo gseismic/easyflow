@@ -1,7 +1,7 @@
 """PythonOperator：传统 Operator 与 TaskFlow 共享返回值。"""
 
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 if os.environ.get("EASYFLOW_EXAMPLE_ENGINE") == "airflow":
     from airflow.providers.standard.operators.python import PythonOperator
@@ -18,7 +18,7 @@ def double(number: int) -> int:
 with DAG(
     "example_python_operator",
     schedule=None,
-    start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    start_date=datetime(2026, 1, 1, tzinfo=UTC),
     catchup=False,
     tags=["example", "operator"],
 ) as dag:

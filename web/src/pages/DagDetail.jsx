@@ -237,7 +237,7 @@ export default function DagDetail({ dagId, refreshOverview, isAdmin, tab: reques
                     )}
                     {dag.runs.map((item) => (
                       <option key={item.run_id} value={item.run_id}>
-                        {formatTime(item.start_date || item.queued_at)} ·{" "}
+                        {formatTime(item.start_date ?? item.queued_at)} ·{" "}
                         {runTypeLabel(item.run_type)} ·{" "}
                         {runStates[item.state] || item.state}
                       </option>

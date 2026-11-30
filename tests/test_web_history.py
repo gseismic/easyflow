@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from easyflow._time import timestamp_us
 from easyflow.web.app import create_app
 
 
@@ -26,6 +27,7 @@ def history_client(tmp_path: Path):
 def add_run(
     connection, dag_id, run_id, state="success", queued_at="2026-01-01T00:00:00+00:00"
 ):
+    queued_at = timestamp_us(queued_at)
     connection.execute(
         "INSERT INTO dag_run (dag_id, run_id, run_type, logical_date, "
         "data_interval_start, data_interval_end, state, queued_at) "

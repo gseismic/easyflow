@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import threading
 import time
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 from easyflow._internal.dag_parser import load_dag_snapshot
 from easyflow._internal.persistent_runner import PersistentDagRunner
@@ -37,7 +37,7 @@ with DAG("pause", max_active_runs=2) as dag:
     dag = load_dag_snapshot(path, "pause")
     runner = PersistentDagRunner(store, log_root=tmp_path / "logs")
     run = runner.create_manual_run(
-        dag, file_path=path, logical_date=datetime.now(timezone.utc)
+        dag, file_path=path, logical_date=datetime.now(UTC)
     )
     results = []
     thread = threading.Thread(
@@ -87,7 +87,7 @@ def test_backfill_preview_has_no_runs_or_task_side_effects(tmp_path, capsys):
     PersistentDagRunner(store).create_manual_run(
         dag,
         file_path=path,
-        logical_date=datetime(2026, 7, 1, tzinfo=timezone.utc),
+        logical_date=datetime(2026, 7, 1, tzinfo=UTC),
         run_id="existing",
     )
     preview = preview_backfill(

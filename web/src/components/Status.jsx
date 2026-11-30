@@ -1,3 +1,4 @@
+import { displayDate } from "../time";
 const labels = {
   success: "成功",
   failed: "失败",
@@ -22,8 +23,8 @@ export default function Status({ value }) {
 }
 
 export function formatTime(value) {
-  if (!value) return "—";
-  const time = new Date(value);
+  if (value == null || value === "") return "—";
+  const time = displayDate(value);
   return Number.isNaN(time.valueOf())
     ? value
     : new Intl.DateTimeFormat("zh-CN", {
@@ -38,10 +39,10 @@ export function formatTime(value) {
 }
 
 export function formatDuration(start, end) {
-  if (!start || !end) return "—";
+  if (start == null || end == null) return "—";
   const seconds = Math.max(
     0,
-    Math.floor((new Date(end) - new Date(start)) / 1000),
+    Math.floor((displayDate(end) - displayDate(start)) / 1000),
   );
   if (!Number.isFinite(seconds)) return "—";
   if (seconds < 60) return `${seconds} 秒`;

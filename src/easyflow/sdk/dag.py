@@ -4,13 +4,14 @@ import copy
 import inspect
 import re
 from collections import deque
-from collections.abc import Collection
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Iterator
+from datetime import UTC, datetime, timedelta
+from typing import Any, Self
 
+from easyflow._time import timestamp_us, utc_datetime
 from easyflow.sdk._compat import (
     DAG_UNSUPPORTED_KWARGS,
     OPERATOR_DEFAULT_ARG_KEYS,
@@ -32,7 +33,7 @@ _REGISTERED_DAGS: ContextVar[list[DAG] | None] = ContextVar(
 )
 
 
-def current_dag() -> "DAG | None":
+def current_dag() -> DAG | None:
     stack = _DAG_STACK.get()
     return stack[-1] if stack else None
 
@@ -78,8 +79,8 @@ class DAG:
         *,
         description: str | None = None,
         schedule: str | timedelta | None = None,
-        start_date: datetime | None = None,
-        end_date: datetime | None = None,
+        start_date: datetime | int | None = None,
+        end_date: datetime | int | None = None,
         catchup: bool | None = None,
         default_args: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
@@ -93,8 +94,11 @@ class DAG:
         self.dag_id = dag_id
         self.description = description
         self.schedule = schedule
-        self.start_date = start_date
-        self.end_date = end_date
+        try:
+            self.start_date = utc_datetime(start_date) if start_date is not None else None
+            self.end_date = utc_datetime(end_date) if end_date is not None else None
+        except ValueError as exc:
+            raise DagDefinitionError(str(exc)) from exc
         self.catchup = catchup
         self.default_args = copy.deepcopy(default_args or {})
         reject_kwargs(
@@ -124,17 +128,8 @@ class DAG:
             raise DagDefinitionError(
                 f"dag_id {self.dag_id!r} 非法，只允许字母、数字、点、下划线和连字符。"
             )
-        for field_name, value in (
-            ("start_date", self.start_date),
-            ("end_date", self.end_date),
-        ):
-            if value is not None and value.tzinfo is None:
-                raise DagDefinitionError(f"{field_name} 必须是带时区 datetime。")
-        if self.start_date is not None and self.end_date is not None:
-            if self.start_date.astimezone(timezone.utc) >= self.end_date.astimezone(
-                timezone.utc
-            ):
-                raise DagDefinitionError("start_date 必须小于 end_date。")
+        if self.start_date is not None and self.end_date is not None and self.start_date >= self.end_date:
+            raise DagDefinitionError("start_date 必须小于 end_date。")
         for name, value in (
             ("max_active_runs", self.max_active_runs),
             ("max_active_tasks", self.max_active_tasks),
@@ -142,7 +137,7 @@ class DAG:
             if value is not None and value < 1:
                 raise DagDefinitionError(f"{name} 必须大于 0。")
 
-    def __enter__(self) -> "DAG":
+    def __enter__(self) -> Self:
         _DAG_STACK.set((*_DAG_STACK.get(), self))
         return self
 
@@ -229,7 +224,7 @@ class DAG:
 
     def test(
         self,
-        logical_date: datetime | None = None,
+        logical_date: datetime | int | None = None,
         run_conf: dict[str, Any] | None = None,
         use_executor: bool = False,
     ) -> DagTestResult:
@@ -239,14 +234,15 @@ class DAG:
             )
         from easyflow.sdk.testing import run_dag_in_process
 
-        logical_date = logical_date or datetime.now(timezone.utc)
-        if logical_date.tzinfo is None:
-            raise DagDefinitionError("logical_date 必须是带时区 datetime。")
+        try:
+            logical_date = utc_datetime(logical_date) if logical_date is not None else datetime.now(UTC)
+        except ValueError as exc:
+            raise DagDefinitionError(str(exc)) from exc
         self.validate()
-        if self.start_date is not None and logical_date.astimezone(timezone.utc) < self.start_date.astimezone(timezone.utc):
+        if self.start_date is not None and logical_date < self.start_date:
             return DagTestResult(
-                self.dag_id, f"test__{logical_date.isoformat()}", logical_date,
-                {name: TaskInstanceState.SKIPPED for name in self.task_dict}, {}, {},
+                self.dag_id, f"test__{timestamp_us(logical_date)}", logical_date,
+                {name: TaskInstanceState.SKIPPED for name in self.task_dict}, {}, {name: 0 for name in self.task_dict},
             )
         return run_dag_in_process(
             self, logical_date=logical_date, run_conf=run_conf or {}

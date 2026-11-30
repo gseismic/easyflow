@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from easyflow._internal.dag_parser import load_dag_snapshot
 from easyflow._internal.persistent_runner import PersistentDagRunner
+from easyflow._time import timestamp_us
 from easyflow.sdk.states import DagRunState
 from easyflow.web.app import create_app
 
@@ -303,7 +304,7 @@ def test_web_backfill_preview_rejects_oversized_range(tmp_path):
     )
     assert response.status_code == 200
     assert len(response.json()) == 10
-    assert response.json()[0]["logical_date"] == "2026-06-30T16:00:00+00:00"
+    assert response.json()[0]["logical_date"] == timestamp_us("2026-06-30T16:00:00+00:00")
     response = client.post(
         "/api/dags/minute/backfill-preview",
         json={"start_date": "2026-07-01T00:00:00", "end_date": "2026-07-01"},

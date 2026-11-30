@@ -4,8 +4,19 @@ from datetime import datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query, Request
+from pydantic import BeforeValidator
 
 from easyflow.web.uptime import workflow_failures, workflow_uptime
+
+
+def _query_time(value: str) -> int | datetime:
+    if value.removeprefix("-").isascii() and value.removeprefix("-").isdigit():
+        return int(value)
+    return datetime.fromisoformat(value)
+
+
+QueryTime = Annotated[int | datetime, BeforeValidator(_query_time)]
+
 
 router = APIRouter(prefix="/api")
 
@@ -67,11 +78,11 @@ def workflow_facets(
 def uptime(
     request: Request,
     dag_id: Annotated[list[str], Query(min_length=1, max_length=100)],
-    start_at: datetime | None = None,
-    end_at: datetime | None = None,
+    start_at: QueryTime | None = None,
+    end_at: QueryTime | None = None,
     lookback_hours: Annotated[int | None, Query(ge=1, le=168)] = None,
     granularity: Literal["half_hour", "day"] = "half_hour",
-    timezone_name: Annotated[str, Query(alias="timezone", max_length=100)] = "UTC",
+    day_boundaries: Annotated[list[int] | None, Query(max_length=32)] = None,
 ):
     return workflow_uptime(
         request.app.state.service.store.path,
@@ -80,7 +91,7 @@ def uptime(
         end_at=end_at,
         lookback_hours=lookback_hours,
         granularity=granularity,
-        timezone_name=timezone_name,
+        day_boundaries=day_boundaries,
     )
 
 
@@ -88,8 +99,8 @@ def uptime(
 def uptime_failures(
     request: Request,
     dag_id: str,
-    start_at: datetime,
-    end_at: datetime,
+    start_at: QueryTime,
+    end_at: QueryTime,
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
     offset: Annotated[int, Query(ge=0, le=2**63 - 1)] = 0,
 ):

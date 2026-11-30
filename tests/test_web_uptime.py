@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from easyflow._internal import state_store
 from easyflow._internal.persistent_runner import PersistentDagRunner
 from easyflow._internal.state_store import SQLiteStateStore
+from easyflow._time import timestamp_us, utc_datetime
 from easyflow.operators import EmptyOperator
 from easyflow.sdk import DAG
 from easyflow.web import uptime
@@ -29,13 +30,13 @@ def add_run(
         (
             dag_id,
             run_id,
-            "2020-01-01T00:00:00+00:00",
-            "2020-01-01T00:00:00+00:00",
-            "2020-01-01T00:00:00+00:00",
+            1577836800000000,
+            1577836800000000,
+            1577836800000000,
             state,
-            START.isoformat(),
-            start,
-            end,
+            timestamp_us(START),
+            timestamp_us(start) if start is not None else None,
+            timestamp_us(end) if end is not None else None,
         ),
     )
 
@@ -58,7 +59,8 @@ def add_try(
     connection.execute(
         "INSERT INTO task_try (dag_id, run_id, task_id, try_number, state, started_at, ended_at) "
         "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (dag_id, run_id, task_id, attempt, state, start, end),
+        (dag_id, run_id, task_id, attempt, state, timestamp_us(start) if start is not None else None,
+         timestamp_us(end) if end is not None else None),
     )
 
 
@@ -67,12 +69,12 @@ def test_running_dag_without_a_started_task_is_waiting(tmp_path):
     store.init_db()
     now = START + timedelta(minutes=15)
     with sqlite3.connect(store.path) as connection:
-        add_run(connection, "queued-worker", state="running", start=START.isoformat())
+        add_run(connection, "queued-worker", state="running", start=timestamp_us(START))
         connection.execute(
             "INSERT INTO task_instance (dag_id, run_id, task_id, state) "
             "VALUES ('demo', 'queued-worker', 'work', 'queued')"
         )
-        add_run(connection, "legacy-run", dag_id="legacy", state="running", start=START.isoformat())
+        add_run(connection, "legacy-run", dag_id="legacy", state="running", start=timestamp_us(START))
     data = workflow_uptime(
         store.path, dag_ids=["demo", "legacy"], now=now, lookback_hours=1
     )["workflows"]
@@ -91,7 +93,7 @@ def test_run_failure_survives_clear_and_successful_rerun(tmp_path, monkeypatch, 
     runner = PersistentDagRunner(store, log_root=tmp_path / "logs")
     run_id = runner.create_manual_run(dag, file_path=None, logical_date=START)
     record = store.get_dag_run("demo", run_id)
-    failed_at = (START + timedelta(minutes=7)).isoformat()
+    failed_at = timestamp_us(START + timedelta(minutes=7))
     with sqlite3.connect(store.path) as connection:
         connection.execute("UPDATE task_instance SET state = 'skipped'")
         if failure_kind.startswith("legacy"):
@@ -105,7 +107,7 @@ def test_run_failure_survives_clear_and_successful_rerun(tmp_path, monkeypatch, 
                 connection.execute(
                     "INSERT INTO audit_log(action, dag_id, run_id, created_at) "
                     "VALUES ('dag_definition_changed', 'demo', ?, ?)",
-                    (run_id, (START + timedelta(minutes=31)).isoformat()),
+                    (run_id, timestamp_us(START + timedelta(minutes=31))),
                 )
                 connection.execute("DROP INDEX ix_audit_run_failure_time")
                 connection.execute("DROP INDEX ix_audit_run_failure_identity")
@@ -160,8 +162,8 @@ def test_run_failure_survives_clear_and_successful_rerun(tmp_path, monkeypatch, 
 def test_known_run_failure_stays_visible_beside_an_earlier_task_failure(tmp_path):
     store = SQLiteStateStore(str(tmp_path / "state.db"))
     store.init_db()
-    failed_at = (START + timedelta(minutes=22)).isoformat()
-    old_try = (START + timedelta(minutes=10)).isoformat()
+    failed_at = timestamp_us(START + timedelta(minutes=22))
+    old_try = timestamp_us(START + timedelta(minutes=10))
     with sqlite3.connect(store.path) as connection:
         add_run(connection, "multiple", state="failed", end=failed_at)
         add_try(connection, "multiple", state="failed", start=None, end=old_try)
@@ -285,7 +287,7 @@ def test_failure_details_use_actual_microsecond_boundaries_and_exclude_future(tm
             "other",
             dag_id="other",
             start=None,
-            end=START.isoformat(),
+            end=timestamp_us(START),
             state="failed",
         )
         # 任务失败与运行失败发生在不同格时，保留各自所在格的原有标红语义。
@@ -346,8 +348,8 @@ def test_failure_api_auth_validation_special_ids_and_exact_attempt_log(tmp_path)
                 task_id=task_id,
                 attempt=attempt,
                 state=state,
-                start=START.isoformat(),
-                end=(START + timedelta(minutes=attempt)).isoformat(),
+                start=timestamp_us(START),
+                end=timestamp_us(START + timedelta(minutes=attempt)),
             )
             log = logs / f"attempt-{attempt}.log"
             log.write_text(f"第 {attempt} 次尝试：{state}", encoding="utf-8")
@@ -357,8 +359,8 @@ def test_failure_api_auth_validation_special_ids_and_exact_attempt_log(tmp_path)
             )
     params = {
         "dag_id": dag_id,
-        "start_at": START.isoformat(),
-        "end_at": (START + timedelta(minutes=30)).isoformat(),
+        "start_at": timestamp_us(START),
+        "end_at": timestamp_us(START + timedelta(minutes=30)),
     }
     endpoint = "/api/workflows/uptime/failures"
     with TestClient(app, base_url="http://127.0.0.1:8790") as client:
@@ -396,7 +398,7 @@ def test_failure_api_auth_validation_special_ids_and_exact_attempt_log(tmp_path)
             {"dag_id": ""},
             {"start_at": "2026-01-02T00:00:00"},
             {"end_at": params["start_at"]},
-            {"end_at": (START + timedelta(hours=25, microseconds=1)).isoformat()},
+            {"end_at": timestamp_us(START + timedelta(hours=25, microseconds=1))},
         ]:
             assert client.get(endpoint, params={**params, **patch}).status_code == 400
         for patch in [
@@ -481,7 +483,7 @@ def test_uptime_crosses_slots_keeps_retry_errors_and_uses_actual_time(tmp_path):
     assert data["workflows"]["empty"][0]["state"] == "idle"
     assert all(
         (
-            datetime.fromisoformat(s["end_at"]) - datetime.fromisoformat(s["start_at"])
+            utc_datetime(s["end_at"]) - utc_datetime(s["start_at"])
         ).total_seconds()
         == 1800
         for s in slots
@@ -595,7 +597,7 @@ def test_uptime_api_auth_viewer_timezone_and_range_validation(tmp_path):
         assert result.status_code == 200
         assert result.headers["cache-control"] == "no-store"
         data = result.json()
-        assert data["start_at"] == "2026-01-01T16:00:00+00:00"
+        assert data["start_at"] == timestamp_us("2026-01-01T16:00:00+00:00")
         assert len(data["workflows"]["a/中文?+"]) == 48
         recent = client.get("/api/workflows/uptime", params={"dag_id": ["a/中文?+", "demo"], "lookback_hours": 24})
         assert recent.status_code == 200
@@ -632,7 +634,7 @@ def test_uptime_api_auth_viewer_timezone_and_range_validation(tmp_path):
         daily = {
             **params,
             "granularity": "day",
-            "timezone": "Asia/Shanghai",
+            "day_boundaries": [timestamp_us(START + timedelta(days=i, hours=-8)) for i in range(8)],
             "end_at": "2026-01-09T00:00:00+08:00",
         }
         result = client.get("/api/workflows/uptime", params=daily)
@@ -640,7 +642,7 @@ def test_uptime_api_auth_viewer_timezone_and_range_validation(tmp_path):
             result.status_code == 200 and len(result.json()["workflows"]["demo"]) == 7
         )
         for patch in (
-            {"timezone": "invalid/timezone"},
+            {"day_boundaries": [1, 1]},
             {"start_at": "2026-01-02T00:01:00+08:00"},
             {"end_at": "2026-02-03T00:00:00+08:00"},
             {"end_at": params["start_at"]},
@@ -747,14 +749,14 @@ def test_daily_aggregation_uses_local_midnight_and_deduplicates_runs(tmp_path):
         start_at=datetime.fromisoformat("2026-01-01T00:00:00+08:00"),
         end_at=datetime.fromisoformat("2026-01-08T00:00:00+08:00"),
         granularity="day",
-        timezone_name="Asia/Shanghai",
+        day_boundaries=[timestamp_us("2026-01-01T00:00:00+08:00") + i * 86_400_000_000 for i in range(8)],
         now=datetime.fromisoformat("2026-01-03T03:00:00+08:00"),
     )
     slots = data["workflows"]["demo"]
     assert len(slots) == 7
     assert data["granularity"] == "day" and data["slot_minutes"] is None
-    assert data["timezone"] == "Asia/Shanghai"
-    assert slots[0]["start_at"] == "2025-12-31T16:00:00+00:00"
+    assert all(type(slot["start_at"]) is int for slot in slots)
+    assert slots[0]["start_at"] == timestamp_us("2025-12-31T16:00:00+00:00")
     assert [slot["state"] for slot in slots[:4]] == [
         "active",
         "failed",
@@ -800,14 +802,14 @@ def test_daily_slots_and_current_waiting_follow_dst_boundaries(tmp_path, day, ho
         start_at=start,
         end_at=start + timedelta(days=3),
         granularity="day",
-        timezone_name="America/New_York",
+        day_boundaries=[timestamp_us(start + timedelta(days=i)) for i in range(4)],
         now=start + timedelta(days=1, hours=23, minutes=30),
     )
     slots = data["workflows"]["demo"]
     durations = [
         (
-            datetime.fromisoformat(slot["end_at"])
-            - datetime.fromisoformat(slot["start_at"])
+            utc_datetime(slot["end_at"])
+            - utc_datetime(slot["start_at"])
         ).total_seconds()
         / 3600
         for slot in slots
@@ -834,15 +836,15 @@ def test_daily_boundaries_allow_normalized_midnight_without_carrying_hour(
         start_at=datetime.fromisoformat(first),
         end_at=datetime.fromisoformat(last),
         granularity="day",
-        timezone_name=zone,
+        day_boundaries=[timestamp_us(first) + sum(hours[:i]) * 3_600_000_000 for i in range(len(hours) + 1)],
     )
     assert [
-        (datetime.fromisoformat(slot["end_at"]) - datetime.fromisoformat(slot["start_at"])).total_seconds() / 3600
+        (utc_datetime(slot["end_at"]) - utc_datetime(slot["start_at"])).total_seconds() / 3600
         for slot in data["workflows"]["demo"]
     ] == hours
 
 
-def test_uptime_excludes_finished_history_before_python_time_conversion(tmp_path, monkeypatch):
+def test_uptime_indexes_select_only_history_overlapping_timestamp_range(tmp_path, monkeypatch):
     store = SQLiteStateStore(str(tmp_path / "state.db"))
     store.init_db()
     old_start, old_end = "2020-01-01T00:00:00+00:00", "2020-01-01T00:01:00+00:00"
@@ -859,7 +861,7 @@ def test_uptime_excludes_finished_history_before_python_time_conversion(tmp_path
             add_try(connection, run_id, start=old_start, end=ended)
         # 瞬时事件位于左边界；偏移时区和微秒不能被 SQLite 粗筛误删。
         for run_id, at in [
-            ("instant", START.isoformat()),
+            ("instant", timestamp_us(START)),
             ("offset", "2026-01-02T08:00:00+08:00"),
             ("microsecond", "2026-01-02T00:29:59.999999+00:00"),
             ("python-iso", "2026-01-02T08:00:00+08:00:00"),
@@ -867,8 +869,6 @@ def test_uptime_excludes_finished_history_before_python_time_conversion(tmp_path
             add_run(connection, run_id)
             add_try(connection, run_id, start=at, end=at, state="failed")
 
-    converted = []
-    original = uptime._timestamp
     plans = []
     original_connect = sqlite3.connect
 
@@ -883,25 +883,17 @@ def test_uptime_excludes_finished_history_before_python_time_conversion(tmp_path
     def connect(*args, **kwargs):
         return original_connect(*args, **kwargs, factory=RangeConnection)
 
-    def timestamp(value):
-        converted.append(value)
-        return original(value)
-
-    monkeypatch.setattr(uptime, "_timestamp", timestamp)
     monkeypatch.setattr(uptime.sqlite3, "connect", connect)
     params = {"start_at": START, "end_at": START + timedelta(days=1), "now": START + timedelta(days=2)}
     slots = workflow_uptime(store.path, dag_ids=["demo"], **params)["workflows"]["demo"]
     assert slots[0]["run_count"] == 6
     assert slots[0]["failed_run_count"] == 4
     assert slots[1]["run_count"] == 0
-    assert old_end not in converted
     assert "SCAN t" not in plans and "SCAN r" not in plans
     for index in ["ix_task_try_uptime_end", "ix_dag_run_uptime_end", "ix_audit_run_failure_time"]:
         assert any(index in detail and "<expr>>?" in detail for detail in plans)
-    converted.clear()
     failures = workflow_failures(store.path, dag_id="demo", **params)
     assert failures["total"] == 4
-    assert old_end not in converted
     # 索引须能在已有记录上重复建立，不依赖新数据库或清空历史。
     store.init_db()
     store.init_db()

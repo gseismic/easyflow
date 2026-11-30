@@ -9,9 +9,10 @@ import threading
 import time
 from collections import OrderedDict
 from concurrent.futures import Future
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from easyflow._internal.cron import cron_next_at_or_after
 from easyflow._internal.dag_parser import (
     CLEAR_DEFINITION_MISMATCH,
     AsyncDagDiscovery,
@@ -22,14 +23,13 @@ from easyflow._internal.dag_parser import (
     loaded_definition_hash,
 )
 from easyflow._internal.persistent_runner import PersistentDagRunner
-from easyflow._internal.cron import cron_next_at_or_after
 from easyflow._internal.schedules import (
     _expression,
-    dag_timezone,
     next_logical_date,
     scheduler_intervals,
 )
 from easyflow._internal.state_store import DagRunRecord, SQLiteStateStore
+from easyflow._time import now_us, timestamp_us, utc_datetime
 from easyflow.web.catalog import (
     matches_project,
     search_terms,
@@ -146,7 +146,7 @@ def _history_cursor(row: dict) -> str:
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
-def _parse_history_cursor(cursor: str) -> tuple[str, str, str]:
+def _parse_history_cursor(cursor: str) -> tuple[int, str, str]:
     try:
         raw = base64.b64decode(
             cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True
@@ -157,10 +157,10 @@ def _parse_history_cursor(cursor: str) -> tuple[str, str, str]:
     if (
         not isinstance(value, list)
         or len(value) != 3
-        or not all(isinstance(item, str) and item for item in value)
+        or not all(isinstance(item, str) and item for item in value[1:])
     ):
         raise ValueError("运行历史的分页位置无效，请返回第一页。")
-    return tuple(value)
+    return timestamp_us(value[0]), value[1], value[2]
 
 
 class DagDiscoveryPending(RuntimeError):
@@ -244,8 +244,7 @@ class WebService:
         )
         running = bool(
             rows
-            and datetime.fromisoformat(rows[0]["lease_expires_at"])
-            > datetime.now(timezone.utc)
+            and rows[0]["lease_expires_at"] > now_us()
         )
         return {
             "running": running,
@@ -265,7 +264,7 @@ class WebService:
             return {"status": "manual", "at": None}
         if paused:
             return {"status": "paused", "at": None}
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         last = (
             self.store.latest_automated_logical_date(dag.dag_id)
             if last_automated is _NOT_LOADED
@@ -279,17 +278,17 @@ class WebService:
             )
             if due:
                 candidate = due[0].logical_date
-            elif dag.end_date and now > dag.end_date.astimezone(timezone.utc):
+            elif dag.end_date and now > dag.end_date.astimezone(UTC):
                 return {"status": "completed", "at": None}
             elif schedule == "@once":
                 candidate = dag.start_date or now
             elif last is not None:
                 candidate = next_logical_date(
-                    schedule, last.astimezone(dag_timezone(dag))
+                    schedule, last
                 )
                 if dag.start_date and candidate.astimezone(
-                    timezone.utc
-                ) < dag.start_date.astimezone(timezone.utc):
+                    UTC
+                ) < dag.start_date.astimezone(UTC):
                     candidate = (
                         dag.start_date
                         if isinstance(schedule, timedelta)
@@ -305,17 +304,17 @@ class WebService:
                 )
             else:
                 candidate = next_logical_date(
-                    schedule, now.astimezone(dag_timezone(dag))
+                    schedule, now
                 )
             if dag.end_date and candidate.astimezone(
-                timezone.utc
-            ) > dag.end_date.astimezone(timezone.utc):
+                UTC
+            ) > dag.end_date.astimezone(UTC):
                 return {"status": "completed", "at": None}
             return {
                 "status": "due"
-                if candidate.astimezone(timezone.utc) <= now
+                if candidate.astimezone(UTC) <= now
                 else "planned",
-                "at": candidate.isoformat(),
+                "at": timestamp_us(candidate),
             }
         except (ValueError, OverflowError):
             return {"status": "unknown", "at": None}
@@ -411,7 +410,7 @@ class WebService:
                 "latest_run": latest,
                 "queued_count": row["queued_count"],
                 "last_automated": (
-                    datetime.fromisoformat(row["last_automated"])
+                    utc_datetime(row["last_automated"])
                     if row["last_automated"] is not None
                     else None
                 ),
@@ -438,7 +437,7 @@ class WebService:
 
         def calculate() -> dict:
             groups = _empty_facet_groups(metadata)
-            calculated_at = datetime.now(timezone.utc).isoformat()
+            calculated_at = now_us()
             states = self.workflow_states([item.dag_id for item in metadata])
             for item in metadata:
                 group = groups[(item.project_kind, item.project)]
@@ -502,7 +501,7 @@ class WebService:
                 dag=dag, dag_id=dag_id, state=state, query=query, tags=selected_tags
             )
             predicate = " AND ".join(conditions) if conditions else "1"
-            calculated_at = datetime.now(timezone.utc).isoformat()
+            calculated_at = now_us()
             with sqlite3.connect(self.store.path) as connection:
                 connection.row_factory = sqlite3.Row
                 _prepare_history_metadata(connection, metadata, selected_tags, terms)
@@ -731,12 +730,12 @@ class WebService:
         ]
         result["description"] = source.dag.description
         result["start_date"] = (
-            source.dag.start_date.isoformat() if source.dag.start_date else None
+            timestamp_us(source.dag.start_date) if source.dag.start_date else None
         )
         result["end_date"] = (
-            source.dag.end_date.isoformat() if source.dag.end_date else None
+            timestamp_us(source.dag.end_date) if source.dag.end_date else None
         )
-        result["timezone"] = str(dag_timezone(source.dag))
+        result["timezone"] = "UTC"
         result["catchup"] = bool(source.dag.catchup)
         result["max_active_runs"] = source.dag.max_active_runs or 1
         result["max_active_tasks"] = source.dag.max_active_tasks
@@ -778,7 +777,10 @@ class WebService:
         self, record: DagRunRecord, *, source: DagSource | None = None
     ) -> DagSource:
         try:
-            source = source or self.source(record.dag_id, require_complete=True)
+            current = self.source(record.dag_id, require_complete=True)
+            if source is not None and source.file_path != current.file_path:
+                raise DagSourceChanged(CLEAR_DEFINITION_MISMATCH)
+            source = current
         except (LookupError, OSError, ValueError) as exc:
             raise DagSourceChanged(CLEAR_DEFINITION_MISMATCH) from exc
         if not definition_matches(source, record.definition_hash):
@@ -815,7 +817,7 @@ class WebService:
 
     def trigger(self, dag_id: str, conf: dict) -> str:
         runner = PersistentDagRunner(self.store, log_root=self.log_root)
-        logical_date = datetime.now(timezone.utc)
+        logical_date = datetime.now(UTC)
 
         def enqueue() -> str:
             source = self.source(dag_id, require_complete=True)

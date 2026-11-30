@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta, timezone, tzinfo
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from itertools import islice
 from typing import Any
 
@@ -13,6 +13,7 @@ from easyflow._internal.cron import (
     is_cron_schedule,
     validate_cron,
 )
+from easyflow._time import timestamp_us, utc_datetime
 
 _PRESETS = {
     "@hourly": "0 * * * *",
@@ -22,26 +23,43 @@ _PRESETS = {
     "@yearly": "0 0 1 1 *",
 }
 MAX_CATCHUP_PER_SCAN = 1000
-_MICROSECOND = timedelta(microseconds=1)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class DataInterval:
-    logical_date: datetime
-    data_interval_start: datetime
-    data_interval_end: datetime
+    logical_timestamp: int
+    start_timestamp: int
+    end_timestamp: int
+
+    def __init__(
+        self,
+        logical_date: int | datetime,
+        data_interval_start: int | datetime,
+        data_interval_end: int | datetime,
+    ) -> None:
+        object.__setattr__(self, "logical_timestamp", timestamp_us(logical_date))
+        object.__setattr__(self, "start_timestamp", timestamp_us(data_interval_start))
+        object.__setattr__(self, "end_timestamp", timestamp_us(data_interval_end))
+
+    @property
+    def logical_date(self) -> datetime:
+        return utc_datetime(self.logical_timestamp)
+
+    @property
+    def data_interval_start(self) -> datetime:
+        return utc_datetime(self.start_timestamp)
+
+    @property
+    def data_interval_end(self) -> datetime:
+        return utc_datetime(self.end_timestamp)
 
 
 def _utc(value: datetime) -> datetime:
-    return value.astimezone(timezone.utc)
+    return value.astimezone(UTC)
 
 
 def _expression(schedule: str) -> str:
     return _PRESETS.get(schedule, schedule)
-
-
-def dag_timezone(dag: Any) -> tzinfo:
-    return dag.start_date.tzinfo if dag.start_date is not None else timezone.utc
 
 
 def validate_schedule(schedule: str | timedelta | None) -> None:
@@ -66,28 +84,42 @@ def scheduler_intervals(
     last_automated_date: datetime | None = None,
     max_intervals: int = MAX_CATCHUP_PER_SCAN,
 ) -> list[DataInterval]:
-    if now.tzinfo is None:
-        raise ValueError("now 必须带时区。")
+    return list(
+        iter_scheduler_intervals(
+            dag,
+            now,
+            last_automated_date=last_automated_date,
+            max_intervals=max_intervals,
+        )
+    )
+
+
+def iter_scheduler_intervals(
+    dag: Any,
+    now: datetime,
+    *,
+    last_automated_date: datetime | None = None,
+    max_intervals: int = MAX_CATCHUP_PER_SCAN,
+) -> Iterator[DataInterval]:
+    now = utc_datetime(now)
     if max_intervals < 1:
         raise ValueError("max_intervals 必须大于 0。")
     schedule = dag.schedule
     if schedule is None:
-        return []
-    now = now.astimezone(dag_timezone(dag))
+        return
     last = (
-        last_automated_date.astimezone(now.tzinfo)
-        if last_automated_date is not None
-        else None
+        utc_datetime(last_automated_date) if last_automated_date is not None else None
     )
     if schedule == "@once":
         if last is not None:
-            return []
+            return
         logical_date = dag.start_date or now
         if _utc(logical_date) > _utc(now) or (
             dag.end_date and _utc(logical_date) > _utc(dag.end_date)
         ):
-            return []
-        return [DataInterval(logical_date, logical_date, logical_date)]
+            return
+        yield DataInterval(logical_date, logical_date, logical_date)
+        return
 
     if last is not None:
         first = next_logical_date(schedule, last)
@@ -122,25 +154,25 @@ def scheduler_intervals(
             else cron_previous_at_or_before(_expression(schedule), now)
         )
         if _utc(first) > _utc(latest):
-            return []
+            return
         first = latest
 
-    intervals: list[DataInterval] = []
-    while _utc(first) <= _utc(now) and len(intervals) < max_intervals:
+    for _ in range(max_intervals):
+        if first > now:
+            return
         if dag.end_date is not None and _utc(first) > _utc(dag.end_date):
             break
-        intervals.append(interval_for_logical_date(schedule, first))
+        yield interval_for_logical_date(schedule, first)
         if not dag.catchup:
             break
         first = next_logical_date(schedule, first)
-    return intervals
 
 
 def backfill_intervals(
     schedule: str | timedelta | None,
     start_date: date | datetime,
     end_date: date | datetime,
-    tz: tzinfo = timezone.utc,
+    tz: tzinfo = UTC,
     *,
     anchor: datetime | None = None,
     max_intervals: int | None = None,
@@ -153,7 +185,6 @@ def backfill_intervals(
         schedule,
         start_date,
         end_date,
-        tz,
         anchor=anchor,
         start_bound=start_bound,
         end_bound=end_bound,
@@ -177,39 +208,35 @@ def backfill_logical_date_ranges(
     schedule: str | timedelta | None,
     start_date: date | datetime,
     end_date: date | datetime,
-    tz: tzinfo = UTC,
     *,
     anchor: datetime | None = None,
     start_bound: datetime | None = None,
     end_bound: datetime | None = None,
 ) -> list[tuple[datetime, datetime]]:
-    """计算裁剪后的逻辑日期范围，保留原调度锚点及跨日回拨的间隔。"""
+    """以 UTC 日历边界裁剪包含两端的回补范围。"""
     if schedule is None:
         raise ValueError("无 schedule 的 DAG 不支持 backfill。")
-    start, end, gaps = _backfill_window(start_date, end_date, tz)
+    start = (
+        datetime.combine(start_date, time.min, UTC)
+        if type(start_date) is date
+        else utc_datetime(start_date)
+    )
+    end = (
+        datetime.combine(end_date, time.max, UTC)
+        if type(end_date) is date
+        else utc_datetime(end_date)
+    )
     if end < start:
-        if type(start_date) is date and type(end_date) is date:
-            # 有些时区调整会跳过整天。
-            return []
         raise ValueError("end-date 必须大于等于 start-date。")
-    anchor = anchor or start
+    anchor = utc_datetime(anchor) if anchor is not None else start
     if start_bound is not None:
-        start = max(start, _utc(start_bound))
+        start = max(start, utc_datetime(start_bound))
     if end_bound is not None:
-        end = min(end, _utc(end_bound))
-    spans = []
-    for gap_start, gap_end in sorted(gaps):
-        spans.append((start, min(end, gap_start - _MICROSECOND)))
-        start = max(start, gap_end)
-    spans.append((start, end))
-    ranges = []
-    for left, right in spans:
-        if left > right:
-            continue
-        bounds = _logical_date_bounds(schedule, left.astimezone(tz), right.astimezone(tz), anchor)
-        if bounds is not None:
-            ranges.append(bounds)
-    return ranges
+        end = min(end, utc_datetime(end_bound))
+    if start > end:
+        return []
+    bounds = _logical_date_bounds(schedule, start, end, anchor)
+    return [bounds] if bounds is not None else []
 
 
 def _logical_date_bounds(
@@ -245,71 +272,10 @@ def iter_backfill_intervals(
         current = next_value
 
 
-def parse_backfill_boundary(value: str) -> date | datetime:
-    try:
+def parse_backfill_boundary(value: str | int) -> date | datetime:
+    if isinstance(value, str) and len(value) == 10 and value[4:5] == "-":
         return date.fromisoformat(value)
-    except ValueError:
-        parsed = datetime.fromisoformat(value)
-        if parsed.tzinfo is None or parsed.utcoffset() is None:
-            raise ValueError("回补精确时间必须带时区。")
-        return parsed
-
-
-def _backfill_window(
-    start_date: date | datetime, end_date: date | datetime, tz: tzinfo
-) -> tuple[datetime, datetime, list[tuple[datetime, datetime]]]:
-    """返回 UTC 包含边界和其中需要排除的左闭右开区间。"""
-    if type(start_date) is date and type(end_date) is date and end_date < start_date:
-        raise ValueError("end-date 必须大于等于 start-date。")
-    for boundary in (start_date, end_date):
-        if isinstance(boundary, datetime) and boundary.utcoffset() is None:
-            raise ValueError("回补精确时间必须带时区。")
-    gaps = []
-    if isinstance(start_date, datetime):
-        start = _utc(start_date)
-    else:
-        start, repeated = _local_date_start(start_date, tz)
-        if repeated is not None:
-            gaps.append(repeated)
-    if isinstance(end_date, datetime):
-        end = _utc(end_date)
-    elif end_date == date.max:
-        end = _utc(datetime.combine(end_date, time.max, tzinfo=tz).replace(fold=1))
-    else:
-        end, repeated = _local_date_start(end_date + timedelta(days=1), tz)
-        if repeated is not None:
-            rollback, next_midnight = repeated
-            gaps.append((end, rollback))
-            end = next_midnight
-        end -= _MICROSECOND
-    return start, end, gaps
-
-
-def _local_date_start(
-    day: date, tz: tzinfo
-) -> tuple[datetime, tuple[datetime, datetime] | None]:
-    """返回日期的首次边界，以及回拨至前一日到再次跨日的区间。"""
-    midnight = datetime.combine(day, time.min, tzinfo=tz)
-    first, second = _utc(midnight), _utc(midnight.replace(fold=1))
-    if second < first:
-        # 午夜不存在时，定位前拨发生的实际时刻。
-        return _date_transition(second, first, day, tz, forward=True), None
-    if first < second and (second - _MICROSECOND).astimezone(tz).date() < day:
-        rollback = _date_transition(first, second - _MICROSECOND, day, tz, forward=False)
-        return first, (rollback, second)
-    return first, None
-
-
-def _date_transition(
-    before: datetime, after: datetime, day: date, tz: tzinfo, *, forward: bool
-) -> datetime:
-    while after - before > _MICROSECOND:
-        middle = before + (after - before) // 2
-        if (middle.astimezone(tz).date() >= day) == forward:
-            after = middle
-        else:
-            before = middle
-    return after
+    return utc_datetime(value)
 
 
 def interval_for_logical_date(
@@ -320,9 +286,9 @@ def interval_for_logical_date(
 
 def next_logical_date(schedule: str | timedelta, logical_date: datetime) -> datetime:
     if isinstance(schedule, timedelta):
-        return (_utc(logical_date) + schedule).astimezone(logical_date.tzinfo)
+        return utc_datetime(logical_date) + schedule
     if schedule == "@once":
-        return logical_date
+        return utc_datetime(logical_date)
     return cron_next_after(_expression(schedule), logical_date)
 
 

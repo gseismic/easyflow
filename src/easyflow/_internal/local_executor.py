@@ -5,12 +5,12 @@ import os
 import signal
 import time
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from enum import IntEnum
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from easyflow._internal.dag_parser import (
     PARSER_TIMEOUT_SECONDS,
@@ -26,9 +26,9 @@ from easyflow._internal.state_store import (
     SchedulerFence,
     SchedulerLeaseLost,
     SQLiteStateStore,
-    run_timezone,
     task_retry_settings,
 )
+from easyflow._time import now_us, utc_datetime
 from easyflow.sdk.states import TaskInstanceState
 from easyflow.sdk.testing import TERMINAL_STATES, _dependency_decision, _resolve_retries
 
@@ -197,7 +197,7 @@ class LocalExecutor:
                     retry_at = self.store.task_retry_at(
                         self.dag.dag_id, self.run_id, task.task_id
                     )
-                    if retry_at is not None and retry_at > datetime.now(timezone.utc):
+                    if retry_at is not None and retry_at > now_us():
                         waiting_retry = True
                         continue
                 past_decision = self.depends_on_past_decision(
@@ -277,7 +277,7 @@ class LocalExecutor:
                 )
                 try:
                     process.start()
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - 子进程启动失败须归还已占用的任务容量。
                     self._fail_startup(
                         task.task_id,
                         previous_try_number,
@@ -432,9 +432,7 @@ def run_local_task_worker(
                 dag=dag,
                 task=task,
                 run_id=run_id,
-                logical_date=datetime.fromisoformat(record.logical_date).astimezone(
-                    run_timezone(record.logical_timezone)
-                ),
+                logical_date=utc_datetime(record.logical_date),
                 conf=conf,
                 xcom_store=xcom_store,
                 single_attempt=True,

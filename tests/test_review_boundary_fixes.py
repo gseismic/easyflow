@@ -6,7 +6,7 @@ import py_compile
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -21,7 +21,6 @@ from easyflow.providers.standard.operators.empty import EmptyOperator
 from easyflow.sdk import DAG
 from easyflow.sdk.states import TaskInstanceState
 
-UTC = timezone.utc
 NOW = datetime(2026, 7, 1, tzinfo=UTC)
 
 
@@ -239,11 +238,11 @@ def test_backfill_accepts_precise_ranges_for_minute_and_microsecond_schedules(tm
     assert preview[0].logical_date == start
     assert preview[-1].logical_date == start + timedelta(minutes=9)
     mixed = backfill_intervals(
-        minute.schedule, start.date(), start + timedelta(minutes=1), start.tzinfo
+        minute.schedule, start.date(), datetime(2026, 7, 1, 0, 1, tzinfo=UTC), start.tzinfo
     )
     assert [interval.logical_date for interval in mixed] == [
-        start,
-        start + timedelta(minutes=1),
+        datetime(2026, 7, 1, tzinfo=UTC),
+        datetime(2026, 7, 1, 0, 1, tzinfo=UTC),
     ]
     micro = DAG("micro", schedule=timedelta(microseconds=10), start_date=start)
     preview = preview_backfill(
@@ -261,7 +260,7 @@ def test_backfill_accepts_precise_ranges_for_minute_and_microsecond_schedules(tm
             start_date=date(2026, 7, 1),
             end_date=date(2026, 7, 1),
         )
-    with pytest.raises(ValueError, match="必须带时区"):
+    with pytest.raises(ValueError, match="时区"):
         backfill_intervals(minute.schedule, datetime(2026, 7, 1), start)
     with pytest.raises(ValueError, match="end-date"):
         backfill_intervals(minute.schedule, start + timedelta(seconds=1), start)

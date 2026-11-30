@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import signal
 import hmac
+import signal
 import subprocess
 import sys
 from contextlib import asynccontextmanager
@@ -16,7 +16,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from easyflow._internal.dag_parser import DagSourceChanged
 from easyflow.sdk.exceptions import StateConflictError
-from easyflow.web.auth import AuthStore, COOKIE_NAME, LoginThrottle, csrf_token
+from easyflow.web.auth import COOKIE_NAME, AuthStore, LoginThrottle, csrf_token
 from easyflow.web.routers import auth, catalog, dags, history, runs
 from easyflow.web.service import DagDiscoveryPending, WebService
 

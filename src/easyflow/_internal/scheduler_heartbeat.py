@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 import sys
 import threading
 
@@ -29,7 +30,7 @@ def main() -> int:
             ):
                 return 1
         return 0
-    except Exception:
+    except (OSError, sqlite3.Error, ValueError):
         return 1
 
 

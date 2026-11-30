@@ -1,3 +1,4 @@
+import { displayDate } from "../time";
 import Status, { formatDuration, formatTime } from "./Status";
 
 const triggerRules = {
@@ -18,9 +19,9 @@ export default function TaskDetails({ task, detail, hasRun }) {
     );
   const heartbeat = detail?.last_heartbeat_at;
   const expired =
-    detail?.lease_expires_at &&
-    new Date(detail.lease_expires_at).getTime() <= Date.now();
-  const heartbeatText = !heartbeat
+    detail?.lease_expires_at != null &&
+    displayDate(detail.lease_expires_at).getTime() <= Date.now();
+  const heartbeatText = heartbeat == null
     ? "暂无心跳"
     : `${expired && detail?.state === "running" ? "可能超时 · " : ""}${formatTime(heartbeat)}`;
   return (
@@ -73,7 +74,7 @@ export default function TaskDetails({ task, detail, hasRun }) {
           <dt>排队耗时</dt>
           <dd>{formatDuration(
             detail?.queued_at,
-            detail?.state === "queued" ? new Date().toISOString() : detail?.started_at,
+            detail?.state === "queued" ? Date.now() * 1000 : detail?.started_at,
           )}</dd>
         </div>
         <div>
@@ -89,8 +90,8 @@ export default function TaskDetails({ task, detail, hasRun }) {
           <dd>
             {formatDuration(
               detail?.started_at,
-              detail?.ended_at ||
-                (detail?.state === "running" ? new Date().toISOString() : null),
+              detail?.ended_at ??
+                (detail?.state === "running" ? Date.now() * 1000 : null),
             )}
           </dd>
         </div>

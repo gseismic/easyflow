@@ -1,11 +1,9 @@
 from __future__ import annotations
 
 import json
-
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
-
 
 RETURN_VALUE_KEY = "return_value"
 
@@ -15,7 +13,7 @@ class XComArg:
     operator: Any
     key: str = RETURN_VALUE_KEY
 
-    def __getitem__(self, key: str) -> "XComArg":
+    def __getitem__(self, key: str) -> XComArg:
         if not isinstance(key, str):
             raise TypeError("XComArg key must be a string")
         return XComArg(self.operator, key)
@@ -34,11 +32,11 @@ class XComArg:
         self.operator.__lshift__(other)
         return other
 
-    def __rrshift__(self, other: Any) -> "XComArg":
+    def __rrshift__(self, other: Any) -> XComArg:
         self.operator.__rrshift__(other)
         return self
 
-    def __rlshift__(self, other: Any) -> "XComArg":
+    def __rlshift__(self, other: Any) -> XComArg:
         self.operator.__rlshift__(other)
         return self
 

@@ -6,7 +6,7 @@
 
 import os
 import tempfile
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 if os.environ.get("EASYFLOW_EXAMPLE_ENGINE") == "airflow":
@@ -18,7 +18,7 @@ else:
 with DAG(
     "example_retry",
     schedule=None,
-    start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    start_date=datetime(2026, 1, 1, tzinfo=UTC),
     catchup=False,
     default_args={"retries": 2, "retry_delay": timedelta(seconds=3)},
     tags=["example", "runtime"],

@@ -5,7 +5,7 @@
 """
 
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 if os.environ.get("EASYFLOW_EXAMPLE_ENGINE") == "airflow":
     from airflow.providers.standard.operators.bash import BashOperator
@@ -18,7 +18,7 @@ else:
 with DAG(
     "example_bash_operator",
     schedule=None,
-    start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    start_date=datetime(2026, 1, 1, tzinfo=UTC),
     catchup=False,
     params={"symbol": "DEMO"},
     tags=["example", "operator"],

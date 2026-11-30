@@ -12,17 +12,17 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import timedelta
 from functools import cache
 from importlib.machinery import PathFinder
 from pathlib import Path
 from types import FunctionType, MethodType, ModuleType
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from easyflow._internal.schedules import validate_schedule
 from easyflow._internal.source_imports import LocalSourceFinder, local_source_imports
 from easyflow._internal.state_store import task_retry_settings
+from easyflow._time import timestamp_us
 from easyflow.sdk.dag import DAG, collect_registered_dags
 from easyflow.sdk.operators.base import BaseOperator
 from easyflow.sdk.testing import _resolve_retries
@@ -32,6 +32,10 @@ CLEAR_DEFINITION_MISMATCH = "当前 DAG 定义无法与该运行确认匹配，�
 
 
 class DagSourceChanged(ValueError):
+    pass
+
+
+class DagNotFound(ValueError):
     pass
 
 
@@ -94,6 +98,7 @@ class AsyncDagDiscovery:
         for path in set(self.pending) - signatures.keys():
             self.pending.pop(path)[1].cancel()
 
+        PathFinder.invalidate_caches()
         file_hash = cache(_file_hash)
         dependency_target = cache(_dependency_target)
 
@@ -226,7 +231,7 @@ def _select_dag(result: DagDiscoveryResult, path: Path, dag_id: str) -> DAG:
     if issue is not None:
         raise ValueError(f"文件 {path} DAG {dag_id!r} 解析失败：{issue.message}")
     available = ", ".join(source.dag_id for source in candidates) or "<none>"
-    raise ValueError(f"文件 {path} 中找不到 DAG {dag_id!r}。可用 DAG: {available}")
+    raise DagNotFound(f"文件 {path} 中找不到 DAG {dag_id!r}。可用 DAG: {available}")
 
 
 def load_dags_from_file(file_path: str | Path) -> list[DagSource]:
@@ -296,7 +301,7 @@ def _inspect_dag_file(path: Path) -> Iterator[DagDiscoveryResult]:
             finder = scope.enter_context(local_source_imports(path))
             module = scope.enter_context(_load_module(path))
             sources, issues = _sources_from_module(module, path, finder)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - 隔离用户 DAG 模块顶层代码的异常。
             sources, issues = [], [DagParseIssue(path, None, str(exc))]
         sources, duplicate_issues = _remove_duplicate_dag_ids(sources)
         issues.extend(duplicate_issues)
@@ -437,6 +442,8 @@ def _source_is_current(
 
 
 def dag_source_is_current(dag: DAG, file_path: str | Path) -> bool:
+    if getattr(dag, "_easyflow_imports", None):
+        PathFinder.invalidate_caches()
     return _source_is_current(dag, Path(file_path), _file_hash, _dependency_target)
 
 
@@ -454,7 +461,7 @@ def _load_module(path: Path) -> Iterator[ModuleType]:
         source = path.read_bytes()
         module.__easyflow_source_sha256__ = hashlib.sha256(source).hexdigest()
         with collect_registered_dags() as dags:
-            exec(compile(source, str(path), "exec"), module.__dict__)
+            exec(compile(source, str(path), "exec"), module.__dict__)  # noqa: S102 - 执行用户指定的 DAG 文件。
         module.__easyflow_registered_dags__ = dags
         yield module
     finally:
@@ -522,33 +529,6 @@ def _remove_duplicate_dag_ids(
     return unique_sources, issues
 
 
-def _encode_datetime(value: datetime | None) -> dict[str, str | None] | None:
-    if value is None:
-        return None
-    encoded = value.isoformat()
-    tz = value.tzinfo
-    zone = getattr(tz, "key", None) or getattr(tz, "zone", None)
-    if zone:
-        try:
-            restored = datetime.fromisoformat(encoded).astimezone(ZoneInfo(zone))
-        except (ZoneInfoNotFoundError, TypeError, ValueError) as exc:
-            raise ValueError(
-                f"无法重建 DAG 时区 {zone!r}，请使用有效的 IANA 时区。"
-            ) from exc
-        if restored.isoformat() != encoded:
-            raise ValueError(f"DAG 日期 {encoded} 无法用时区 {zone!r} 无损保存。")
-    elif tz is not None and tz.utcoffset(None) != value.utcoffset():
-        raise ValueError("无法重建 DAG 的动态时区，请使用 IANA 时区或固定偏移。")
-    return {"value": encoded, "zone": zone}
-
-
-def _decode_datetime(value: dict[str, str | None] | None) -> datetime | None:
-    if value is None:
-        return None
-    result = datetime.fromisoformat(value["value"])
-    return result.astimezone(ZoneInfo(value["zone"])) if value["zone"] else result
-
-
 def _encode_delta(value: timedelta | None) -> list[int] | None:
     return None if value is None else [value.days, value.seconds, value.microseconds]
 
@@ -585,8 +565,8 @@ def _snapshot_dag(dag: DAG) -> dict[str, Any]:
         if isinstance(dag.schedule, timedelta)
         else dag.schedule,
         "schedule_is_delta": isinstance(dag.schedule, timedelta),
-        "start_date": _encode_datetime(dag.start_date),
-        "end_date": _encode_datetime(dag.end_date),
+        "start_date": timestamp_us(dag.start_date) if dag.start_date is not None else None,
+        "end_date": timestamp_us(dag.end_date) if dag.end_date is not None else None,
         "catchup": dag.catchup,
         "tags": list(dag.tags),
         "max_active_tasks": dag.max_active_tasks,
@@ -607,8 +587,8 @@ def _restore_snapshot(snapshot: dict[str, Any]) -> DAG:
         snapshot["dag_id"],
         description=snapshot["description"],
         schedule=schedule,
-        start_date=_decode_datetime(snapshot["start_date"]),
-        end_date=_decode_datetime(snapshot["end_date"]),
+        start_date=snapshot["start_date"],
+        end_date=snapshot["end_date"],
         catchup=snapshot["catchup"],
         tags=snapshot["tags"],
         max_active_tasks=snapshot["max_active_tasks"],

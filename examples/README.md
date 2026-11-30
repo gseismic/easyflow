@@ -2,9 +2,9 @@
 
 这 12 个示例按不同用户任务组织，覆盖 easyflow 和 Airflow 3.2 的常用交集。每个 `.py` 都是独立的 DAG 文件，默认使用 easyflow；在 Airflow 环境中运行时设置 `EASYFLOW_EXAMPLE_ENGINE=airflow`。Airflow 的 DAG 解析进程和任务执行进程都需要这个设置，即使两个引擎安装在同一个环境中也应明确选择。示例不需要业务数据库、网络服务等外部业务依赖；调度引擎仍需自己的状态库，重试示例使用本机临时文件，量化示例会保存本地数据。
 
-`301_operator_bash.py` 需要系统安装 Bash；其他示例不依赖 Bash。项目安装时会提供 `tzdata`，供缺少系统时区数据库的环境解析 IANA 时区。
+`301_operator_bash.py` 需要系统安装 Bash；其他示例不依赖 Bash。工作日示例使用固定 UTC 时刻，两个引擎均在北京时间 09:00 触发。
 
-建议先读 `001`、`002`，掌握最小运行和任务间数据传递；日常使用接着看 `101`、`401`、`402`，再按需阅读依赖、Operator 和完整的行情分区场景。工作日时区调度看 `102`，一次性初始化看 `103`。
+建议先读 `001`、`002`，掌握最小运行和任务间数据传递；日常使用接着看 `101`、`401`、`402`，再按需阅读依赖、Operator 和完整的行情分区场景。工作日 UTC 调度看 `102`，一次性初始化看 `103`。
 
 文件采用分级编号：大类编号 1 位、类内序号 2 位，例如 `201` 表示大类 `2` 的第 `01` 个示例。已有编号保留，删除后不重排。DAG ID 是独立标识，不随文件名推导。
 
@@ -13,7 +13,7 @@
 | [001_basic_manual.py](001_basic_manual.py) | `example_manual_hello` | 手动触发一个 Python 任务 |
 | [002_basic_taskflow_etl.py](002_basic_taskflow_etl.py) | `example_taskflow_etl` | 订单 ETL、任务间返回值；归入 `analytics` 项目 |
 | [101_schedule_daily.py](101_schedule_daily.py) | `example_daily_schedule` | 每日调度和逻辑日期 |
-| [102_schedule_weekday.py](102_schedule_weekday.py) | `example_weekday_schedule` | Cron、工作日和上海时区 |
+| [102_schedule_weekday.py](102_schedule_weekday.py) | `example_weekday_schedule` | 工作日 cron 和 UTC 触发时刻 |
 | [103_schedule_once.py](103_schedule_once.py) | `example_run_once` | 调度一次的初始化任务 |
 | [201_dependency_fanout.py](201_dependency_fanout.py) | `example_fanout_fanin` | 并行分发、汇合和显式依赖 |
 | [202_dependency_trigger_rule.py](202_dependency_trigger_rule.py) | `example_trigger_rule` | 上游跳过、`all_success` 与 `all_done` |
@@ -80,9 +80,9 @@ airflow_example dags test example_taskflow_etl 2026-07-03T00:00:00+00:00 \
 
 - 原 `quant_data_dag.py` 没有设置 `start_date`。本例现显式设置为 `2026-11-08 08:00 UTC`，从这个时点起参与每日自动调度；第一个对齐的每日刻度为 `2026-11-09 00:00 UTC`。固定日期便于理解和回补，新部署时可按业务需要修改。其他定时示例使用固定的带时区开始时间和 `catchup=False`。
 - 当 DAG 和任务都没有 `start_date` 且没有历史自动运行时，首次运行时间取决于 timetable 和当前时间。例如对 Airflow 3.2 的默认 CronTriggerTimetable 做 `@daily`、`catchup=False` 对照，00:01 首次计算会选当天 00:00，12:00 则选次日 00:00；easyflow 在这两个时刻的处理相同。具体规则可查看 [Airflow 3.2 timetable 实现](https://github.com/apache/airflow/blob/3.2.0/airflow-core/src/airflow/timetables/trigger.py)。
-- `start_date` 是调度边界，不保证任务恰好在该时刻开始执行。Cron 会按时区对齐时钟刻度，`catchup=False` 不会逐个补齐过去所有周期；首次发现、暂停恢复和数据区间还受引擎与 timetable 配置影响。Airflow 3.2 的 trigger timetable 默认使用触发时点，data interval timetable 则有不同的区间语义，不能混为一谈。
+- `start_date` 是调度边界，不保证任务恰好在该时刻开始执行。EasyFlow 的 cron 按 UTC 对齐时钟刻度，`catchup=False` 不会逐个补齐过去所有周期；首次发现、暂停恢复和数据区间还受引擎与 timetable 配置影响。Airflow 3.2 的 trigger timetable 默认使用触发时点，data interval timetable 则有不同的区间语义，不能混为一谈。
 - Airflow 3.2 的部分手动触发方式默认没有逻辑日期；easyflow 当前为手动运行提供逻辑日期。`example_daily_schedule` 会显示“未提供”。量化示例在没有逻辑日期时要求手动输入 `trade_date`，例如 `{"trade_date":"2026-07-01"}`；在两个引擎都可显式传入它以指定同一天的数据。
-- 用 `dags test` 指定量化示例的逻辑日期时，日期应不早于其 `start_date`；否则 easyflow 当前仍执行任务，Airflow 3.2 则可能得到没有任务实际执行的成功运行。测试时应核对任务状态或输出文件。已确认的差异见 [KI-20261108-1637-001](../docs/known-issues/KI-20261108-1637-001-test-before-start-date.md)。`trade_date` 是业务日期，可早于逻辑日期和 `start_date`。
+- 用 `dags test` 验证量化示例的输出时，请选择达到 `start_date` 的逻辑时刻。若早于开始时间，EasyFlow 会跳过所有任务，尝试次数为 0。`trade_date` 是业务日期，可早于逻辑日期和 `start_date`。
 - 量化示例指定 `trade_date` 时，业务窗口是该 UTC 日期的 `[00:00, 次日 00:00)`；没有指定时，以运行逻辑时间为结束计算前 24 小时。它是示例定义的业务窗口，不假定 Airflow 不同 timetable 的数据区间相同。
 - 量化示例默认写入 `./data/prices/symbol=DEMO/date=日期/data.json`。相同日期重跑会替换该文件；并发写入使用各自的临时文件，最终文件以最后一次替换为准。可在运行参数中指定独立的绝对 `data_root`，并确认 Airflow 任务进程有写入权限。
 - 原量化示例已更名但保留 `quant_daily_prices` ID。已有运行记录仍可查看；由于 easyflow 会检查已创建运行对应的源码，旧运行清理后重跑可能被阻止，请使用更新后的 DAG 创建新运行。

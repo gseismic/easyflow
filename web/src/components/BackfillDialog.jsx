@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { post } from "../api";
 import { backfillPreviewUrl } from "../dagApi";
+import { dateTimestamp, localTimestamp } from "../time";
+import { dayBounds } from "../uptime";
 import Modal from "./Modal";
 import { formatTime } from "./Status";
 
@@ -24,13 +26,11 @@ export default function BackfillDialog({ dagId, onClose }) {
     setError("");
     setPreview(null);
     try {
-      const payload = precise
-        ? {
-            ...dates,
-            start_date: new Date(dates.start_date).toISOString(),
-            end_date: new Date(dates.end_date).toISOString(),
-          }
-        : dates;
+      const payload = {
+        ...dates,
+        start_date: precise ? localTimestamp(dates.start_date) : dateTimestamp(dayBounds(dates.start_date).start),
+        end_date: precise ? localTimestamp(dates.end_date) : dateTimestamp(dayBounds(dates.end_date).end) - 1,
+      };
       setPreview(await post(backfillPreviewUrl(dagId), payload));
     } catch (reason) {
       setError(reason.message);
@@ -61,7 +61,7 @@ export default function BackfillDialog({ dagId, onClose }) {
         <p className="hint">
           {precise
             ? "时间按浏览器本地时区输入，包含开始和结束时刻；每次最多预览 1000 个区间。"
-            : "日期按工作流时区覆盖整日；每次最多预览 1000 个区间，高频任务可切换精确时间。"}
+            : "日期按浏览器本地时区覆盖整日；每次最多预览 1000 个区间，高频任务可切换精确时间。"}
         </p>
         <div className="form-row">
           <label className="field">

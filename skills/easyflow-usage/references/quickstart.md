@@ -1,6 +1,7 @@
 # easyflow 使用教程
 
 > 创建时间：2026-11-10 03:57 Asia/Shanghai；更新时间：2026-11-10 04:36 Asia/Shanghai。创建和更新模型：Codex，基于 GPT-6；环境未提供完整模型 ID。本文依据提交 `6fc1614feae89124a5040f22dbd1b41b791bbaa6` 的源码和示例编写，适用于该版本的 easyflow 0.1.0。
+> 2026-11-30 17:49（Asia/Shanghai），gpt-6.2-astra 根据 EasyFlow 0.1.4 的核心修复与时间戳迁移更新。
 
 本教程带你从零创建一个订单汇总工作流，在命令行测试它，在 Web 界面触发运行并查看日志，然后了解定时、重试和回补。示例使用模拟数据，不访问外部服务，也不写业务文件。
 
@@ -67,7 +68,7 @@ with DAG(
 这里的关键部分：
 
 - `dag_id` 是整个 easyflow 实例中的工作流唯一标识，允许字母、数字、点、下划线和连字符。
-- `schedule=None` 表示只手动触发；`start_date` 使用带时区的时间。`catchup=False` 表示启用定时调度后不逐个补齐错过的周期。
+- `schedule=None` 表示只手动触发；`start_date` 接受 Unix 微秒或带偏移的时间。`catchup=False` 表示启用定时调度后不逐个补齐错过的周期。
 - `@task` 把 Python 函数声明为任务。最后一行在**构建**工作流时连接任务；函数体在运行任务时才执行。
 - `summarize(extract())` 和 `report(...)` 将上游结果传给下游，并自动建立依赖。返回值通过 XCom 传递，必须能够序列化为 JSON，单个值不超过 1 MiB；大数据应传文件或外部存储的引用。
 - `params` 提供默认运行参数，`get_current_context()` 在任务执行时读取参数。`project:tutorial` 用于界面分组，`beginner` 是普通标签；项目分组不隔离数据或权限。
@@ -120,7 +121,7 @@ uv run easyflow web \
 
 在本机浏览器打开 <http://127.0.0.1:8790>，使用刚创建的账号和密码登录。命令会默认启动本机 scheduler（调度器），也可能复用同一状态库中已在线的调度器。只要调度器运行，目录中的定时 DAG 就可能执行；本节的 `tutorial_order_report` 是手动 DAG，不会自动运行。
 
-Web 只监听本机地址，不自带公网访问或 TLS。用 `--port 8791` 可以改端口。需要停止本次 Web 及其自行启动的 scheduler 时，在启动终端按 `Ctrl+C`；正在执行的任务可能中断。向 Web 发送 `SIGTERM` 时，已知可能遗留其自行启动的 scheduler（`KI-20261108-1718-001`）。
+Web 只监听本机地址，不自带公网访问或 TLS。用 `--port 8791` 可以改端口。在启动终端按 `Ctrl+C` 或向 Web 发送 `SIGTERM`，它会停止自己启动的 scheduler。正在执行的任务可能中断。
 
 ### 触发并查看结果
 
@@ -175,8 +176,7 @@ uv run easyflow dags unpause tutorial_order_report \
 新建 `tutorial-work/dags/workday.py`，与前面的手动工作流并存：
 
 ```python
-from datetime import datetime
-from zoneinfo import ZoneInfo
+from datetime import UTC, datetime
 
 from easyflow.sdk import DAG, get_current_context, task
 
@@ -184,8 +184,8 @@ from easyflow.sdk import DAG, get_current_context, task
 with DAG(
     dag_id="tutorial_workday",
     description="工作日演示",
-    schedule="0 9 * * 1-5",
-    start_date=datetime(2026, 1, 1, tzinfo=ZoneInfo("Asia/Shanghai")),
+    schedule="0 1 * * 1-5",
+    start_date=datetime(2026, 1, 1, tzinfo=UTC),
     catchup=False,
     tags=["project:tutorial", "schedule"],
 ) as workflow:
@@ -198,9 +198,9 @@ with DAG(
     show_time()
 ```
 
-这个 cron 表达式表示按上海时区的周一至周五 09:00 调度。它只按星期判断，不会自动排除法定节假日。`start_date` 是调度边界，不保证任务恰好在该时间执行；实际入队和开始时间可能更晚。工作流需要 scheduler 在线才会按计划执行，保存文件后可在列表中等待发现，再进入“调度详情”查看候选时间。
+这个 cron 表达式在周一至周五 01:00 UTC 触发，对应北京时间 09:00。它只按星期判断，不会自动排除法定节假日。`start_date` 是调度边界，不保证任务恰好在该时间执行；实际入队和开始时间可能更晚。工作流需要 scheduler 在线才会按计划执行，保存文件后可在列表中等待发现，再进入“调度详情”查看候选时间。
 
-也可以使用 `@once`、`@hourly`、`@daily` 等预设、五字段 cron 或正的 `timedelta`。调度时区来自 `start_date`；未设置时使用 UTC。当前 cron 和 `timedelta` 的逻辑时间及数据区间起止均为触发时刻；如果任务需要处理前一天的数据，应按业务规则计算窗口，不能直接把该区间当成前一天。
+也可以使用 `@once`、`@hourly`、`@daily` 等预设、五字段 cron 或正的 `timedelta`。这些日历规则统一按 UTC 计算。当前 cron 和 `timedelta` 的逻辑时间及数据区间起止均为触发时刻；如果任务需要处理前一天的数据，应按业务规则计算窗口，不能直接把该区间当成前一天。
 
 `catchup=False` 不会逐个补齐过去所有周期。若改为 `catchup=True`，scheduler 可能创建多个历史运行，实际任务要能承受重复或延迟执行。启动前先检查时间、任务副作用和数据范围。
 
@@ -244,9 +244,9 @@ uv run easyflow backfill create --dag-id tutorial_workday \
   --database-url sqlite:///./tutorial-work/easyflow.db
 ```
 
-日期范围按 DAG 时区覆盖开始和结束的整日。预览会列出可创建或跳过的时间，不会创建运行；确认日期、已有状态和任务副作用后，移除 `--dry-run` 才会实际创建并执行回补，并建议加上 `--log-root tutorial-work/logs`。默认只处理缺失时间；`--reprocessing-behavior failed` 或 `completed` 可选择重处理范围。预览与实际创建之间状态可能变化，实际创建时会重新检查。
+CLI 的日期范围按 UTC 覆盖起止整日。预览会列出可创建或跳过的时间，不会创建运行；确认日期、已有状态和任务副作用后，移除 `--dry-run` 才会实际创建并执行回补，并建议加上 `--log-root tutorial-work/logs`。默认只处理缺失时间；`--reprocessing-behavior failed` 或 `completed` 可选择重处理范围。预览与实际创建之间状态可能变化，实际创建时会重新检查。
 
-Web 详情中的“回补预览”同样只预览；实际回补使用 CLI。单次预览最多 1000 个区间，高频任务可分段预览，或通过 CLI 使用带时区的 ISO 时间指定精确起止。更多语义见[运行与管理进阶](operations.md#暂停清理和回补)。
+Web 详情中的“回补预览”同样只预览；实际回补使用 CLI。单次预览最多 1000 个区间，高频任务可分段预览，也可以用 Unix 微秒或带偏移的 ISO 时间指定 CLI 的精确起止。更多语义见[运行与管理进阶](operations.md#暂停清理和回补)。
 
 ## 8. 常见问题
 
@@ -258,7 +258,7 @@ Web 详情中的“回补预览”同样只预览；实际回补使用 CLI。单
 | 看不到测试结果 | `dags test` 不写状态库；在 Web 触发或用 `dags trigger` 才会产生可查看的持久运行。 |
 | 任务失败 | 选择具体运行和任务，查看“任务日志”与执行次数；检查参数、文件权限、业务依赖和异常信息。 |
 | 找不到日志或历史 | 确认命令的工作目录、状态库和日志目录与原运行一致，且相关文件仍存在。 |
-| 定时没有按预期运行 | 检查 `schedule`、`start_date` 的时区、`catchup`、暂停状态和调度器状态；“下次计划”是候选时间，并非准时执行的保证。 |
+| 定时没有按预期运行 | 核对 UTC 的 `schedule`、`start_date`、`catchup`、暂停状态和调度器状态。“下次计划”是候选时间，并非准时执行的保证。 |
 
 ## 9. 下一步
 

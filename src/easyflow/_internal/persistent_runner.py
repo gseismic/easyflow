@@ -10,12 +10,13 @@ import traceback
 from collections.abc import Callable
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any
 
 from easyflow._internal.dag_parser import (
+    DagNotFound,
     DagSourceChanged,
     dag_source_is_current,
     definition_hash_for_dag,
@@ -23,15 +24,15 @@ from easyflow._internal.dag_parser import (
 )
 from easyflow._internal.schedules import DataInterval
 from easyflow._internal.state_store import (
+    DagPaused,
     SchedulerFence,
     SQLiteStateStore,
     TaskCapacityFull,
-    DagPaused,
     _json_dumps_xcom,
-    run_timezone,
     task_retry_settings,
 )
 from easyflow._internal.task_heartbeat import TaskHeartbeat
+from easyflow._time import now_us, timestamp_us, utc_datetime
 from easyflow.sdk.context import set_current_context
 from easyflow.sdk.dag import DAG
 from easyflow.sdk.exceptions import AirflowSkipException
@@ -114,15 +115,12 @@ class PersistentDagRunner:
         dag: DAG,
         *,
         file_path: str | Path | None,
-        logical_date: datetime,
+        logical_date: datetime | int,
         run_id: str | None = None,
         conf: dict[str, Any] | None = None,
     ) -> str:
-        if logical_date.tzinfo is None:
-            raise ValueError("logical_date 必须带时区。")
-        run_id = (
-            run_id or f"manual__{logical_date.astimezone(timezone.utc).isoformat()}"
-        )
+        logical_date = utc_datetime(logical_date)
+        run_id = run_id or f"manual__{timestamp_us(logical_date)}"
         interval_start, interval_end = _data_interval(dag, logical_date)
         return self.create_run(
             dag,
@@ -140,9 +138,7 @@ class PersistentDagRunner:
         file_path: str | Path | None,
         interval: DataInterval,
     ) -> str:
-        run_id = (
-            f"scheduled__{interval.logical_date.astimezone(timezone.utc).isoformat()}"
-        )
+        run_id = f"scheduled__{interval.logical_timestamp}"
         return self.create_run(
             dag,
             file_path=file_path,
@@ -162,8 +158,7 @@ class PersistentDagRunner:
         max_active_runs: int | None = None,
         reprocessing_behavior: str | None = None,
     ) -> str:
-        safe_logical_date = interval.logical_date.astimezone(timezone.utc).isoformat()
-        run_id = f"backfill__{backfill_id}__{safe_logical_date}"
+        run_id = f"backfill__{backfill_id}__{interval.logical_timestamp}"
         return self.create_run(
             dag,
             file_path=file_path,
@@ -201,9 +196,9 @@ class PersistentDagRunner:
             dag=dag,
             run_id=run_id,
             run_type=run_type,
-            logical_date=interval.logical_date,
-            data_interval_start=interval.data_interval_start,
-            data_interval_end=interval.data_interval_end,
+            logical_date=interval.logical_timestamp,
+            data_interval_start=interval.start_timestamp,
+            data_interval_end=interval.end_timestamp,
             definition_hash=definition_hash_for_dag(
                 dag, file_path, source_sha256=loaded_source
             ),
@@ -300,19 +295,23 @@ class PersistentDagRunner:
             loaded_hash = definition_hash_for_dag(
                 dag, file_path, source_sha256=loaded_source
             )
-            if record.definition_hash and (loaded_hash != record.definition_hash or
-                    not dag_source_is_current(dag, file_path)):
+            if record.definition_hash and (
+                loaded_hash != record.definition_hash or not dag_source_is_current(dag, file_path)
+            ):
                 try:
                     fresh = load_dag_snapshot(file_path, dag.dag_id)
-                except DagSourceChanged:
-                    raise
-                except (ValueError, OSError):
-                    # 文件消失、DAG 移除或解析失败，可根据新指纹记录失败。
-                    current_hash = "<unavailable>"
+                except DagNotFound:
+                    current_hash = "<missing>"
+                except (OSError, ValueError) as exc:
+                    if Path(file_path).exists():
+                        raise DagSourceChanged("当前 DAG 无法稳定加载，请重新扫描。") from exc
+                    current_hash = "<missing>"
                 else:
                     dag = fresh
                     current_hash = definition_hash_for_dag(dag, file_path)
-                    loaded_hash = definition_hash_for_dag(dag, file_path, source_sha256=dag._easyflow_source_sha256)
+                    loaded_hash = definition_hash_for_dag(
+                        dag, file_path, source_sha256=dag._easyflow_source_sha256
+                    )
             if record.definition_hash is not None and (
                 record.definition_hash != current_hash
                 or record.definition_hash != loaded_hash
@@ -321,6 +320,7 @@ class PersistentDagRunner:
                     dag_id=dag.dag_id,
                     run_id=run_id,
                     expected_hash=record.definition_hash,
+                    scheduler_fence=self.scheduler_fence,
                     actual_hash=(
                         current_hash
                         if current_hash != record.definition_hash
@@ -336,8 +336,7 @@ class PersistentDagRunner:
         if getattr(dag, "_easyflow_snapshot", False) and executor == "sequential":
             executor = "local"
             parallelism = 1
-        zone = run_timezone(record.logical_timezone)
-        logical_date = datetime.fromisoformat(record.logical_date).astimezone(zone)
+        logical_date = utc_datetime(record.logical_date)
         conf = {}
         if record.conf_json:
             conf = json.loads(record.conf_json)
@@ -542,7 +541,7 @@ class PersistentDagRunner:
                 return
             retry_at = self.store.task_retry_at(dag.dag_id, run_id, task.task_id)
             if retry_at is not None:
-                remaining = (retry_at - datetime.now(timezone.utc)).total_seconds()
+                remaining = (retry_at - now_us()) / 1_000_000
                 if remaining > 0:
                     if single_attempt:
                         return
@@ -624,7 +623,7 @@ class PersistentDagRunner:
                     state=TaskInstanceState.SKIPPED,
                 )
                 return
-            except (Exception, SystemExit) as exc:
+            except (Exception, SystemExit) as exc:  # noqa: BLE001 - 任务异常通过重试和运行状态报告。
                 try:
                     log_path.parent.mkdir(parents=True, exist_ok=True)
                     with log_path.open("a", encoding="utf-8") as log_file:
@@ -664,11 +663,8 @@ class PersistentDagRunner:
         record = self.store.get_dag_run(dag.dag_id, run_id)
         if record is None:
             raise ValueError(f"DagRun 不存在: {dag.dag_id}/{run_id}")
-        zone = run_timezone(record.logical_timezone)
-        interval_start = datetime.fromisoformat(record.data_interval_start).astimezone(
-            zone
-        )
-        interval_end = datetime.fromisoformat(record.data_interval_end).astimezone(zone)
+        interval_start = utc_datetime(record.data_interval_start)
+        interval_end = utc_datetime(record.data_interval_end)
         context = _build_context(
             dag=dag,
             task=execution_task,
@@ -681,11 +677,13 @@ class PersistentDagRunner:
         )
         _render_template_fields(execution_task, context)
         log_path.parent.mkdir(parents=True, exist_ok=True)
-        with log_path.open("a", encoding="utf-8") as log_file:
-            with redirect_stdout(_Tee(sys_stdout=True, file=log_file)):
-                with redirect_stderr(_Tee(sys_stdout=False, file=log_file)):
-                    with set_current_context(context):
-                        return execution_task.execute(context)
+        with (
+            log_path.open("a", encoding="utf-8") as log_file,
+            redirect_stdout(_Tee(sys_stdout=True, file=log_file)),
+            redirect_stderr(_Tee(sys_stdout=False, file=log_file)),
+            set_current_context(context),
+        ):
+            return execution_task.execute(context)
 
     def _log_path(
         self, dag_id: str, run_id: str, task_id: str, try_number: int

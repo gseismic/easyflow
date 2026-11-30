@@ -1,7 +1,7 @@
 """触发规则：上游跳过后，仅 all_done 的下游继续运行。"""
 
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 if os.environ.get("EASYFLOW_EXAMPLE_ENGINE") == "airflow":
     from airflow.exceptions import AirflowSkipException
@@ -15,7 +15,7 @@ else:
 with DAG(
     "example_trigger_rule",
     schedule=None,
-    start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    start_date=datetime(2026, 1, 1, tzinfo=UTC),
     catchup=False,
     tags=["example", "dependency"],
 ) as dag:

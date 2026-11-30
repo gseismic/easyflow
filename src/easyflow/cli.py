@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import sys
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Annotated
@@ -38,8 +38,9 @@ from easyflow._internal.scheduler import (
     run_scheduler_once_for_sources,
     scheduler_session,
 )
-from easyflow._internal.state_store import DagRunCapacityError, SQLiteStateStore
 from easyflow._internal.schedules import parse_backfill_boundary
+from easyflow._internal.state_store import DagRunCapacityError, SQLiteStateStore
+from easyflow._time import utc_datetime
 
 DEFAULT_DATABASE_URL = "sqlite:///./.easyflow/easyflow.db"
 DEFAULT_LOG_ROOT = "./.easyflow/logs"
@@ -218,7 +219,7 @@ def dags_trigger(
         validate_executor(executor)
         conf = json.loads(conf_json)
         if not isinstance(conf, dict):
-            raise ValueError("--conf-json 必须是 JSON 对象。")
+            _error("--conf-json 必须是 JSON 对象。")
         source = refresh_dag_source(source)
         chosen_parallelism = _configure_parallelism(store, parallelism)
         runner = PersistentDagRunner(store, log_root=log_root)
@@ -268,7 +269,7 @@ def dags_test(
     try:
         conf = json.loads(conf_json)
         if not isinstance(conf, dict):
-            raise ValueError("--conf-json 必须是 JSON 对象。")
+            _error("--conf-json 必须是 JSON 对象。")
         with open_dag_from_file(source.file_path, dag_id) as dag:
             result = dag.test(logical_date=_parse_logical_date(logical_date), run_conf=conf)
     except ValueError as exc:
@@ -587,11 +588,8 @@ def main(argv: list[str] | None = None) -> int:
 
 def _parse_logical_date(value: str | None) -> datetime:
     if value is None:
-        return datetime.now(timezone.utc)
-    parsed = datetime.fromisoformat(value)
-    if parsed.tzinfo is None:
-        raise ValueError("--logical-date 必须带时区。")
-    return parsed
+        return datetime.now(UTC)
+    return utc_datetime(value)
 
 
 def _resolve_single_dag_source(
@@ -690,7 +688,7 @@ def _run_scheduler_loop_for_sources(
                             Path(args.dags_folder), {s.dag_id for s in result.sources},
                             heartbeat.fence, args.dag_id,
                         )
-                    coordinator.submit(result.sources, datetime.now(timezone.utc))
+                    coordinator.submit(result.sources, datetime.now(UTC))
                 loops += 1
                 if args.max_loops is not None and loops >= args.max_loops:
                     summaries, scheduler_issues = coordinator.collect(wait=True)
@@ -717,9 +715,9 @@ def _print_scheduler_issues(issues: list[SchedulerIssue]) -> None:
 
 
 def _print_clear_result(result: object) -> None:
-    to_clear = getattr(result, "to_clear")
-    blocked = getattr(result, "blocked")
-    mode = "DRY-RUN" if getattr(result, "dry_run") else "EXECUTED"
+    to_clear = result.to_clear
+    blocked = result.blocked
+    mode = "DRY-RUN" if result.dry_run else "EXECUTED"
     print(f"{mode} clear candidates: {', '.join(to_clear) if to_clear else '<none>'}")
     for item in blocked:
         print(f"BLOCKED {item.task_id} state={item.state} reason={item.reason}")
