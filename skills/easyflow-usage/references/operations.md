@@ -44,3 +44,9 @@ uv run easyflow web --dags-folder tutorial-work/dags \
 ## 调度和排查要点
 
 scheduler 在线只代表租约有效；任务心跳不保证业务内部推进。常见排查步骤见[使用教程](quickstart.md#8-常见问题)。如果有 easyflow 源码仓库，可查看仓库根目录的 `docs/KNOWN-ISSUES.md`，以及对应版本的源码与测试。
+
+## 时间与升级
+
+SQLite 和 HTTP API 中的绝对时刻采用 Unix 整数微秒。调度按 UTC 计算，Web 按浏览器本地时区展示并选取日期。任务上下文中的 `logical_timestamp` 为整数微秒，`logical_date`、`ds`、`ts` 和数据区间按 UTC 派生。
+
+0.1.4 首次打开旧状态库时，会在事务中迁移时间列，并保留既有运行 ID、日志关联和有效会话。升级前先停止使用该库的旧版 Web、调度器和执行器，再备份 SQLite 数据库。回退时使用升级前的程序和备份。还需将旧 DAG 中使用其他时区的 cron 换算为 UTC，并核对按 `ds` 分区的日期边界。
