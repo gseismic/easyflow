@@ -198,7 +198,7 @@ export default function DagList({ overview, view, setView, filters, onFiltersCha
                     <td>
                       {dag.latest_run ? (
                         <>
-                          <span>{formatTime(dag.latest_run.start_date != null ?? dag.latest_run.queued_at)}</span>
+                          <span>{formatTime(dag.latest_run.start_date ?? dag.latest_run.queued_at)}</span>
                           <small className="table-subtitle">{dag.latest_run.start_date != null ? "开始时间" : "入队时间"}</small>
                         </>
                       ) : <span className="muted">尚无运行</span>}

@@ -81,3 +81,5 @@
 - 2026-11-25 01:29 Asia/Shanghai，[CLI 帮助兼容性修复结果](PLAN-20261125-002-model-unknown-cli-help-compatibility-OUTCOME.md)，已完成（WORKTREE）。Miniconda 的 23 个帮助入口通过，379 项后端测试通过。
 - 2026-11-30 17:10 Asia/Shanghai，[核心修复与时间戳迁移计划](PLAN-20261130-001-gpt-6.2-astra-core-fixes.md)，进行中。
 - 2026-11-30 17:57 Asia/Shanghai，[核心修复与时间戳迁移结果](PLAN-20261130-001-gpt-6.2-astra-core-fixes-OUTCOME.md)，已完成。14 项审查发现与 4 个既有问题通过验收，Python 3.11 与 3.14 各 388 项、前端 40 项、Ruff、构建、旧库迁移和发布包验证通过。
+- 2026-12-25 01:38 Asia/Shanghai，[工作流列表时间修复计划](PLAN-20261225-001-model-unknown-workflow-list-time.md)，进行中。修复 KI-20261130-2120-001 并验证开始、入队与无运行记录的显示。
+- 2026-12-25 01:40 Asia/Shanghai，[工作流列表时间修复结果](PLAN-20261225-001-model-unknown-workflow-list-time-OUTCOME.md)，已完成（WORKTREE）。40 项前端、93 项 Web 后端、生产构建和浏览器回归通过，实际运行时间与临时库一致。
