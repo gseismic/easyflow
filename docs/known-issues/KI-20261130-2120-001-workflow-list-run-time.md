@@ -16,3 +16,13 @@
 ## 临时查看方式
 
 打开相应工作流的“运行历史”，查看该次运行的入队时间和状态。打开该次运行详情可查看开始时间。
+
+## 2026-12-25 01:40（Asia/Shanghai）修复并验证
+
+执行者为 Codex，基于 GPT-6，环境未提供完整模型 ID。状态由“未解决”变为“已解决”。修复版本为 `WORKTREE`，基准提交 `9c46390cb7bbbb113d0ee5ff8bc23cb03a34a980`，尚未提交。`web/src/pages/DagList.jsx:201` 已改为传递实际开始或入队时间，随包入口 `src/easyflow/web/static/index.html` 已指向新构建的 `src/easyflow/web/static/assets/index-rLpUsTiT.js`。
+
+`web/checks/workflow-list-time.js` 在旧页面复现错误，新页面通过全部四个场景。实际成功、排队和尚无运行的记录在隔离 Web 验证通过，时间与接口及库中记录一致。详见[计划](../plans/PLAN-20261225-001-model-unknown-workflow-list-time.md)和[验收结果](../plans/PLAN-20261225-001-model-unknown-workflow-list-time-OUTCOME.md)。
+
+## 2026-12-25 01:45（Asia/Shanghai）确认修复版本
+
+执行者为 Codex，基于 GPT-6，环境未提供完整模型 ID。上次验收的列表修复、回归用例和静态资源已提交至 `0476d73da5093dd8cde7b73426545709ba93c07f`。提交前复跑 40 项前端测试全部通过，已核对构建脚本差异和入口引用，状态保持“已解决”。
