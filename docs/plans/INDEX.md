@@ -83,3 +83,5 @@
 - 2026-11-30 17:57 Asia/Shanghai，[核心修复与时间戳迁移结果](PLAN-20261130-001-gpt-6.2-astra-core-fixes-OUTCOME.md)，已完成。14 项审查发现与 4 个既有问题通过验收，Python 3.11 与 3.14 各 388 项、前端 40 项、Ruff、构建、旧库迁移和发布包验证通过。
 - 2026-12-25 01:38 Asia/Shanghai，[工作流列表时间修复计划](PLAN-20261225-001-model-unknown-workflow-list-time.md)，进行中。修复 KI-20261130-2120-001 并验证开始、入队与无运行记录的显示。
 - 2026-12-25 01:40 Asia/Shanghai，[工作流列表时间修复结果](PLAN-20261225-001-model-unknown-workflow-list-time-OUTCOME.md)，已完成（WORKTREE）。40 项前端、93 项 Web 后端、生产构建和浏览器回归通过，实际运行时间与临时库一致。
+- 2026-12-25 02:26 Asia/Shanghai，[Web 与调度器使用说明计划](PLAN-20261225-002-model-unknown-web-scheduler-usage.md)，进行中。同步 README 和 easyflow-usage，验证两种启动方式。
+- 2026-12-25 02:31 Asia/Shanghai，[Web 与调度器使用说明结果](PLAN-20261225-002-model-unknown-web-scheduler-usage-OUTCOME.md)，已完成（WORKTREE）。默认路径和教程路径的启动、独立重启、离线排队和恢复执行通过验证。

@@ -2,6 +2,7 @@
 
 > 创建时间：2026-11-09 01:29 Asia/Shanghai；更新时间：2026-11-10 04:36 Asia/Shanghai。创建和更新模型：Codex，基于 GPT-6；环境未提供完整模型 ID。创建基准为提交 `d4778622be685143381220ed86a5917b84e282fc`；本次整理依据提交 `6fc1614feae89124a5040f22dbd1b41b791bbaa6` 的 easyflow 0.1.0 源码。
 > 2026-11-30 17:49（Asia/Shanghai），gpt-6.2-astra 根据 EasyFlow 0.1.4 的核心修复与时间戳迁移更新。
+> 2026-12-25 02:27（Asia/Shanghai），Codex（基于 GPT-6，完整模型 ID 未提供）依据 easyflow 0.1.4 提交 `874a6caf7aa5f85ae06885927ecd68c6fc4d38fb` 更新 Web 与调度器的启动和重启说明。
 
 安装、启动 Web、触发运行、查询日志，以及清理和回补的基本操作，见[使用教程](quickstart.md)。本文补充独立调度器和其他进阶选项。
 
@@ -17,23 +18,67 @@
 
 ## Web 和 scheduler
 
-除教程中的 `admin` 外，还可创建 `viewer` 只读账户；它可以查看状态、运行和日志，但不能触发或管理工作流。使用 `easyflow users create NAME --role viewer`、`users list`、`users passwd NAME` 和 `users remove NAME --yes` 管理账户；记得为使用的状态库指定相同的 `--database-url`。最后一个管理员不能移除。
+Web 和调度器（scheduler）是两个进程。网页触发运行时，Web 把运行写入 SQLite，返回运行 ID。调度器从同一个库读取排队记录并派发任务。命令行的 `dags trigger` 可以自行执行任务并等待结果，无需先启动 Web 或常驻调度器。
 
-如需将 scheduler 单独运行，可先停止教程中的 Web，然后在 easyflow 源码仓库根目录打开两个终端：
+默认启动 Web 时，如果同一状态库中没有有效的调度器租约，Web 会启动一个调度器子进程。已有独立调度器在线时，Web 不会再启动一个。这个检查只在 Web 启动时执行。子进程意外退出后，Web 不会自动重启它。
+
+### 独立启动
+
+需要单独维护 Web 时，分别启动两个进程。以下命令沿用[使用教程](quickstart.md#4-启动-web-并运行工作流)的账号、DAG 目录、状态库和日志目录，在同一仓库根目录执行。若从 README 的 `hello` 示例继续，请沿用 README 的默认路径，避免切到空库。
+
+切换前先确认当前调度器由哪个进程启动。可以查看启动命令和进程的父子关系，单看页面上的“调度器在线”无法判断。
+
+- **Web 自启的调度器**会随 Web 正常退出。先等正在执行的任务结束，再按 `Ctrl+C` 停止原 Web，确认旧调度器已退出后执行 A 和 B。
+- **已有独立调度器**使用同一状态库和 DAG 目录时，保留它，跳过 A。若原 Web 仍在运行，先停止原 Web，再执行 B。
+
+**终端 A** 运行调度器。下面沿用 Web 自启时的本机进程执行器和 2 秒扫描间隔。
 
 ```bash
-# 终端 A：单独运行 scheduler，使用教程的状态库和日志目录。
 uv run easyflow scheduler --dags-folder tutorial-work/dags \
   --database-url sqlite:///./tutorial-work/easyflow.db \
-  --log-root tutorial-work/logs --executor local --parallelism 2
+  --log-root tutorial-work/logs --executor local --interval-seconds 2
+```
 
-# 终端 B：使用同一状态库；Web 不自行启动 scheduler。
+**终端 B** 启动 Web。`--no-scheduler` 仅关闭自启功能，管理员仍可提交运行。
+
+```bash
 uv run easyflow web --dags-folder tutorial-work/dags \
   --database-url sqlite:///./tutorial-work/easyflow.db \
   --log-root tutorial-work/logs --no-scheduler
 ```
 
-`scheduler` 命令的默认执行器是 `sequential`，显式 `local` 使用本机进程；Web 自启的 scheduler 使用 `local`。`--parallelism` 设置整个状态库的任务并发上限，并持久化到状态库；新库默认 1，省略时保留已有值。降低上限不会中断已运行任务，实际并发还受 DAG 限制。停止 Web 不会停止单独启动的 scheduler；需在终端 A 单独停止。
+登录后确认页面显示“调度器在线”，并能看到原来的运行历史。在教程环境中，可触发一次 `tutorial_order_report`，核对运行成功且能读取 `report` 的日志。
+
+### 重启与恢复
+
+| 操作 | 对运行的影响 |
+| --- | --- |
+| 刷新或关闭浏览器 | Web 和调度器继续运行。 |
+| 重启默认方式启动的 Web | Web 正常退出时会停止自己启动的调度器。如果它启动时已有独立调度器，该调度器继续运行。 |
+| 只重启终端 B 的 Web | 终端 A 的调度器和正在执行的任务继续运行。 |
+| 停止或重启调度器 | Web 仍可查看历史和日志，也可提交运行。停机期间新提交的运行排队，调度器恢复后会处理符合执行条件的运行。 |
+
+**重启调度器前，尽量等正在执行的任务完成。** 使用 `local` 时，调度器退出可能终止任务进程。重新启动后，若任务未提交结果且任务租约已过期，系统会根据剩余重试次数安排重试或标记失败。重试会重新执行任务，可能重复写入外部系统。先核对任务日志和实际写入结果，再决定是否手动重跑。
+
+“调度器在线”表示状态库中的租约仍有效。异常退出后，旧租约到期前页面可能仍显示在线，新调度器也可能无法启动。默认租约为 30 秒。先确认原进程已退出，待旧租约失效后再启动调度器。若工作流仍在排队，检查暂停状态、DAG 解析错误和可用并发。
+
+以上说明适用于同一版本的日常重启。涉及状态库迁移时，按[时间与升级](#时间与升级)处理。
+
+<details>
+<summary>源码依据（easyflow 0.1.4，路径相对仓库根目录）</summary>
+
+- Web 自启和退出见 `src/easyflow/web/app.py:155-186`，调度器状态见 `src/easyflow/web/service.py:238-253`。
+- 网页入队见 `src/easyflow/web/service.py:818-834` 和 `src/easyflow/_internal/state_store.py:455-475`，命令行触发见 `src/easyflow/cli.py:226-240`。
+- 调度器派发见 `src/easyflow/_internal/scheduler.py:333-357`，扫描见 `src/easyflow/_internal/scheduler.py:388-399`。默认租约和执行器见 `src/easyflow/cli.py:374-388`，租约获取与释放见 `src/easyflow/_internal/scheduler.py:214-236`。
+- 本机执行器退出见 `src/easyflow/_internal/local_executor.py:137-159`，终止任务进程见 `src/easyflow/_internal/local_executor.py:71-87`，过期任务恢复见 `src/easyflow/_internal/state_store.py:1251-1283`。
+
+</details>
+
+### 并发和账户
+
+`scheduler` 命令默认使用 `sequential` 执行器。`--parallelism` 设置整个状态库的任务并发上限，设置后会持久保存。新库默认值为 1，省略该参数会保留已有值。需要最多两个任务并发执行时，可在终端 A 的命令中加上 `--parallelism 2`。降低上限不会中断已运行任务，实际并发还受 DAG 限制。
+
+除教程中的管理员外，还可创建 `viewer` 只读账户。它可以查看状态、运行和日志，但不能触发或管理工作流。用 `easyflow users create NAME --role viewer`、`users list`、`users passwd NAME` 和 `users remove NAME --yes` 管理账户，指定同一个 `--database-url`。最后一个管理员不能移除。
 
 ## 暂停、清理和回补
 
