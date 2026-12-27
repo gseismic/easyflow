@@ -88,3 +88,4 @@
 - 2026-12-28 05:16 Asia/Shanghai，[17 项审查修复计划](PLAN-20261228-001-model-unknown-review-fix-loop.md)，进行中。覆盖发现、调度、SDK、CLI 和 Web。
 - 2026-12-28 05:38 Asia/Shanghai，[17 项审查修复结果](PLAN-20261228-001-model-unknown-review-fix-loop-OUTCOME.md)，已完成。Python 3.11、3.12、3.14 各 419 项和前端 42 项通过，并发压力、v4 升级、浏览器和 wheel 验证通过。
 - 2026-12-28 05:54 Asia/Shanghai，[六个提交复审修复计划](PLAN-20261228-002-model-unknown-review-fix-loop.md)，进行中。覆盖 8 条意见及相关链路。
+- 2026-12-28 06:14 Asia/Shanghai，[六个提交复审修复结果](PLAN-20261228-002-model-unknown-review-fix-loop-OUTCOME.md)，已完成。8 条意见及复审补充场景通过验证，Python 全量 436 项、两个额外版本各 73 项、前端 43 项、浏览器、构建、wheel 和并发接管验证通过。
