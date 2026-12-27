@@ -136,3 +136,90 @@ def test_filtered_directory_scan_reconciles_only_requested_id(tmp_path):
     assert store.get_dag_run("old", "run").state == "failed"
     assert store.get_dag_run("other", "run").state == "queued"
     assert store.configure_parallelism(9) == 1
+
+
+def test_invalid_calendar_still_reserves_declared_id(tmp_path):
+    (tmp_path / "a.py").write_text(
+        "from easyflow.sdk import DAG\n"
+        "a = DAG('cross', schedule='0 0 31 2 *')\n"
+        "b = DAG('same', schedule='0 0 31 2 *')\n"
+        "c = DAG('same', schedule='@once')\n"
+    )
+    (tmp_path / "b.py").write_text(
+        "from easyflow.sdk import DAG\n"
+        "a = DAG('cross', schedule='@once')\n"
+        "b = alias = DAG('healthy', schedule='@once')\n"
+    )
+    with closing(AsyncDagDiscovery(tmp_path)) as discovery:
+        for result in (discover_dag_sources(tmp_path), complete_scan(discovery)):
+            assert [s.dag_id for s in result.sources] == ["healthy"]
+            assert {i.dag_id for i in result.issues if i.duplicate} == {"same", "cross"}
+            assert {i.dag_id for i in result.issues if "找不到运行时间" in i.message} == {"same", "cross"}
+        assert not discovery.scan(dag_id="cross").sources
+    assert not discover_dag_sources(tmp_path, dag_id="cross").sources
+    store = SQLiteStateStore(str(tmp_path / "db"))
+    assert main(["scheduler", "--once", "--dags-folder", str(tmp_path),
+                 "--database-url", store.database_url]) == 0
+    assert store.count_dag_runs(dag_id="healthy") == 1
+    assert store.count_dag_runs(dag_id="same") == store.count_dag_runs(dag_id="cross") == 0
+
+
+def test_empty_snapshot_rechecks_dependencies_before_failing_run(tmp_path, monkeypatch):
+    from easyflow._internal.dag_parser import load_dag_snapshot
+    from easyflow._internal.persistent_runner import PersistentDagRunner
+
+    config = tmp_path / "settings.py"
+    config.write_text("enabled = 1")
+    path = tmp_path / "dynamic.py"
+    path.write_text(
+        "from settings import enabled\nfrom easyflow.sdk import DAG\n"
+        "if enabled:\n    a = DAG('dynamic')\n"
+    )
+    store = SQLiteStateStore(str(tmp_path / "db"))
+    run = PersistentDagRunner(store).create_manual_run(
+        load_dag_snapshot(path, "dynamic"), file_path=path, logical_date=0
+    )
+    config.write_text("enabled = 0")
+    fail = SQLiteStateStore.fail_dag_run_definition_changed
+
+    def restore_before_write(self, **kwargs):
+        config.write_text("enabled = 1")
+        return fail(self, **kwargs)
+
+    args = ["scheduler", "--once", "--dags-folder", str(tmp_path), "--database-url", store.database_url]
+    with closing(AsyncDagDiscovery(tmp_path, file_path=path)) as discovery:
+        assert not complete_scan(discovery).sources
+        with monkeypatch.context() as context:
+            context.setattr(SQLiteStateStore, "fail_dag_run_definition_changed", restore_before_write)
+            assert main(args) == 0
+        assert store.get_dag_run("dynamic", run).state == "queued"
+        assert not store.list_audit_actions()
+        assert [s.dag_id for s in complete_scan(discovery).sources] == ["dynamic"]
+    config.write_text("enabled = 0")
+    assert main(args) == 0
+    assert store.get_dag_run("dynamic", run).state == "failed"
+
+
+def test_locked_runs_skip_reparse_and_unlocked_runs_share_it(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from easyflow._internal import dag_parser
+    from easyflow._internal.persistent_runner import PersistentDagRunner
+    from easyflow._internal.scheduler import scheduler_session
+
+    path = tmp_path / "demo.py"
+    path.write_text("from easyflow.sdk import DAG\na = DAG('demo', max_active_runs=2)")
+    dag = dag_parser.load_dag_snapshot(path, "demo")
+    store = SQLiteStateStore(str(tmp_path / "db"))
+    for name in ("a", "b"):
+        PersistentDagRunner(store).create_manual_run(dag, file_path=path, run_id=name, logical_date=0)
+    path.write_text("# 已移除")
+    inspect = Mock(wraps=dag_parser.inspect_remaining_definitions)
+    monkeypatch.setattr(dag_parser, "inspect_remaining_definitions", inspect)
+    with scheduler_session(store=store, owner="test", lease_seconds=30) as heartbeat:
+        with store.run_lock("demo", "a"), store.run_lock("demo", "b"):
+            store.reconcile_removed_sources(tmp_path, set(), heartbeat.fence)
+            inspect.assert_not_called()
+        store.reconcile_removed_sources(tmp_path, set(), heartbeat.fence)
+        inspect.assert_called_once_with(path)
+    assert all(store.get_dag_run("demo", name).state == "failed" for name in ("a", "b"))

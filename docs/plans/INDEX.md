@@ -87,3 +87,4 @@
 - 2026-12-25 02:31 Asia/Shanghai，[Web 与调度器使用说明结果](PLAN-20261225-002-model-unknown-web-scheduler-usage-OUTCOME.md)，已完成（WORKTREE）。默认路径和教程路径的启动、独立重启、离线排队和恢复执行通过验证。
 - 2026-12-28 05:16 Asia/Shanghai，[17 项审查修复计划](PLAN-20261228-001-model-unknown-review-fix-loop.md)，进行中。覆盖发现、调度、SDK、CLI 和 Web。
 - 2026-12-28 05:38 Asia/Shanghai，[17 项审查修复结果](PLAN-20261228-001-model-unknown-review-fix-loop-OUTCOME.md)，已完成。Python 3.11、3.12、3.14 各 419 项和前端 42 项通过，并发压力、v4 升级、浏览器和 wheel 验证通过。
+- 2026-12-28 05:54 Asia/Shanghai，[六个提交复审修复计划](PLAN-20261228-002-model-unknown-review-fix-loop.md)，进行中。覆盖 8 条意见及相关链路。

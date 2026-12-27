@@ -1627,18 +1627,19 @@ class SQLiteStateStore:
                 part.startswith(".") or part == "__pycache__" for part in path.relative_to(root).parts
             ):
                 continue
-            if path not in checks:
-                try:
-                    checks[path] = inspect_remaining_definitions(path)
-                except (OSError, RuntimeError):
-                    continue
             with self.run_lock(name, run_id) as acquired:
-                if acquired:
-                    self.fail_dag_run_definition_changed(
-                        dag_id=name, run_id=run_id, expected_hash=digest,
-                        actual_hash="<missing>", scheduler_fence=scheduler_fence,
-                        missing_source=(path, checks[path]),
-                    )
+                if not acquired:
+                    continue
+                if path not in checks:
+                    try:
+                        checks[path] = inspect_remaining_definitions(path)
+                    except (OSError, RuntimeError):
+                        continue
+                self.fail_dag_run_definition_changed(
+                    dag_id=name, run_id=run_id, expected_hash=digest,
+                    actual_hash="<missing>", scheduler_fence=scheduler_fence,
+                    missing_source=(path, checks[path]),
+                )
 
     def fail_dag_run_definition_changed(
         self,

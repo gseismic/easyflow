@@ -55,11 +55,28 @@ class DagParseIssue:
 
 
 @dataclass(frozen=True)
+class _SourceSnapshot:
+    source_sha256: str
+    dependency_hashes: dict[str, str]
+    dependency_targets: dict[str, str]
+    imports: dict[str, tuple[str, list[str]]]
+    missing_imports: list[tuple[str, list[str]]]
+
+    def attach(self, dag: DAG) -> None:
+        dag._easyflow_source_snapshot = self
+        dag._easyflow_source_sha256 = self.source_sha256
+        dag._easyflow_dependency_hashes = self.dependency_hashes
+        dag._easyflow_dependency_targets = self.dependency_targets
+
+
+@dataclass(frozen=True)
 class DagDiscoveryResult:
     sources: list[DagSource]
     issues: list[DagParseIssue]
     # 当前文件尚无解析快照；已有同签名快照的后台刷新不影响完整性。
     pending: bool = False
+    # 单文件解析即使没有生成 DAG，也需要保留实际导入的源码和查找路径。
+    file_snapshot: _SourceSnapshot | None = None
 
 
 class AsyncDagDiscovery:
@@ -104,9 +121,12 @@ class AsyncDagDiscovery:
         dependency_target = cache(_dependency_target)
 
         def current(result: DagDiscoveryResult) -> bool:
+            if result.file_snapshot is not None:
+                target = next((s.file_path for s in result.sources if s.dag_id == dag_id), None)
+                return _source_is_current(result.file_snapshot, target, file_hash, dependency_target)
             return all(
                 _source_is_current(
-                    source.dag,
+                    getattr(source.dag, "_easyflow_source_snapshot", None),
                     source.file_path if source.dag_id == dag_id else None,
                     file_hash,
                     dependency_target,
@@ -238,7 +258,8 @@ def inspect_remaining_definitions(path: Path) -> Callable[[str], bool]:
             and current.st_ctime_ns == before.st_ctime_ns
             and current.st_mtime_ns == before.st_mtime_ns
             and current.st_size == before.st_size
-            and all(dag_source_is_current(source.dag, path) for source in result.sources)
+            and result.file_snapshot is not None
+            and _snapshot_is_current(result.file_snapshot, path)
         )
 
     return confirmed_missing
@@ -313,6 +334,8 @@ def inspect_dags_from_file(
             )
         try:
             payload = json.loads(output_path.read_text(encoding="utf-8"))
+            metadata = payload["file_snapshot"]
+            file_snapshot = _SourceSnapshot(**metadata) if metadata is not None else None
             sources = [
                 DagSource(item["dag_id"], path, _restore_snapshot(item))
                 for item in payload["dags"]
@@ -325,7 +348,7 @@ def inspect_dags_from_file(
             return DagDiscoveryResult(
                 [], [DagParseIssue(path, None, f"DAG 解析结果无效：{exc}")]
             )
-    return DagDiscoveryResult(sources, issues)
+    return DagDiscoveryResult(sources, issues, file_snapshot=file_snapshot)
 
 
 @contextmanager
@@ -334,12 +357,13 @@ def _inspect_dag_file(path: Path) -> Iterator[DagDiscoveryResult]:
         try:
             finder = scope.enter_context(local_source_imports(path))
             module = scope.enter_context(_load_module(path))
-            sources, issues = _sources_from_module(module, path, finder)
+            sources, issues, file_snapshot = _sources_from_module(module, path, finder)
         except Exception as exc:  # noqa: BLE001 - 隔离用户 DAG 模块顶层代码的异常。
+            file_snapshot = None
             sources, issues = [], [DagParseIssue(path, None, str(exc))]
         sources, duplicate_issues = _remove_duplicate_dag_ids(sources, issues)
         issues.extend(duplicate_issues)
-        yield DagDiscoveryResult(sources, issues)
+        yield DagDiscoveryResult(sources, issues, file_snapshot=file_snapshot)
 
 
 def discover_dag_files(dags_folder: str | Path) -> list[Path]:
@@ -450,41 +474,42 @@ def _dependency_target(name: str) -> str | None:
 
 
 def _source_is_current(
-    dag: DAG,
+    snapshot: _SourceSnapshot | None,
     file_path: Path | None,
     file_hash: Callable[[Path], str],
     dependency_target: Callable[[str], str | None],
 ) -> bool:
-    source_sha256 = getattr(dag, "_easyflow_source_sha256", None)
-    if (
-        file_path is not None
-        and source_sha256 is not None
-        and file_hash(file_path) != source_sha256
-    ):
+    if snapshot is None:
+        return True
+    if file_path is not None and file_hash(file_path) != snapshot.source_sha256:
         return False
     try:
-        for origin, (module_name, search_path) in getattr(dag, "_easyflow_imports", {}).items():
+        for origin, (module_name, search_path) in snapshot.imports.items():
             spec = PathFinder.find_spec(module_name, search_path)
             if spec is None or spec.origin != origin:
                 return False
-        for module_name, search_path in getattr(dag, "_easyflow_missing_imports", ()):
+        for module_name, search_path in snapshot.missing_imports:
             if PathFinder.find_spec(module_name, search_path) is not None:
                 return False
     except Exception:  # noqa: BLE001 - 包结构或导入器异常只使此文件的快照失效。
         return False
     return all(
         dependency_target(name) == target
-        for name, target in getattr(dag, "_easyflow_dependency_targets", {}).items()
+        for name, target in snapshot.dependency_targets.items()
     ) and all(
         file_hash(Path(name)) == digest
-        for name, digest in getattr(dag, "_easyflow_dependency_hashes", {}).items()
+        for name, digest in snapshot.dependency_hashes.items()
     )
 
 
-def dag_source_is_current(dag: DAG, file_path: str | Path) -> bool:
-    if getattr(dag, "_easyflow_imports", None) or getattr(dag, "_easyflow_missing_imports", None):
+def _snapshot_is_current(snapshot: _SourceSnapshot | None, file_path: Path) -> bool:
+    if snapshot and (snapshot.imports or snapshot.missing_imports):
         PathFinder.invalidate_caches()
-    return _source_is_current(dag, Path(file_path), _file_hash, _dependency_target)
+    return _source_is_current(snapshot, file_path, _file_hash, _dependency_target)
+
+
+def dag_source_is_current(dag: DAG, file_path: str | Path) -> bool:
+    return _snapshot_is_current(getattr(dag, "_easyflow_source_snapshot", None), Path(file_path))
 
 
 @contextmanager
@@ -511,14 +536,29 @@ def _load_module(path: Path) -> Iterator[ModuleType]:
             sys.modules.pop(module_name, None)
 
 
+def _source_snapshot(
+    module: ModuleType, finder: LocalSourceFinder, dependencies: dict[str, tuple[str, str]]
+) -> _SourceSnapshot:
+    hashes: dict[str, str] = {}
+    for target, digest in dependencies.values():
+        if hashes.setdefault(target, digest) != digest:
+            raise DagSourceChanged(f"解析期间本地依赖已改变：{target}")
+    return _SourceSnapshot(
+        module.__easyflow_source_sha256__, hashes,
+        {name: target for name, (target, _) in dependencies.items()},
+        finder.resolutions.copy(), finder.missing_imports.copy(),
+    )
+
+
 def _sources_from_module(
     module: ModuleType, path: Path, finder: LocalSourceFinder
-) -> tuple[list[DagSource], list[DagParseIssue]]:
+) -> tuple[list[DagSource], list[DagParseIssue], _SourceSnapshot | None]:
     candidates = [value for value in vars(module).values() if isinstance(value, DAG)]
     candidates.extend(module.__easyflow_registered_dags__)
     sources: list[DagSource] = []
     issues: list[DagParseIssue] = []
     seen_object_ids: set[int] = set()
+    file_dependencies = {}
     for dag in sorted(candidates, key=lambda item: item.dag_id):
         if id(dag) in seen_object_ids:
             continue
@@ -526,23 +566,18 @@ def _sources_from_module(
         try:
             dag.validate()
             validate_schedule(dag.schedule)
-            dag._easyflow_source_sha256 = module.__easyflow_source_sha256__
             dependencies = _local_dependencies(module, path, dag, finder)
-            hashes: dict[str, str] = {}
-            for target, digest in dependencies.values():
-                if hashes.setdefault(target, digest) != digest:
-                    raise DagSourceChanged(f"解析期间本地依赖已改变：{target}")
-            dag._easyflow_imports = finder.resolutions.copy()
-            dag._easyflow_missing_imports = finder.missing_imports.copy()
-            dag._easyflow_dependency_hashes = hashes
-            dag._easyflow_dependency_targets = {
-                name: target for name, (target, _) in dependencies.items()
-            }
+            _source_snapshot(module, finder, dependencies).attach(dag)
+            file_dependencies.update(dependencies)
         except Exception as exc:  # noqa: BLE001 - 单个 DAG 无效不应阻塞同文件其他 DAG。
             issues.append(DagParseIssue(path, dag.dag_id, str(exc)))
             continue
         sources.append(DagSource(dag_id=dag.dag_id, file_path=path, dag=dag))
-    return sources, issues
+    # 单个定义的错误需要保留其 ID。只有干净的文件才能作为判定缺失的依据。
+    file_snapshot = None if issues else _source_snapshot(
+        module, finder, file_dependencies | finder.dependencies
+    )
+    return sources, issues, file_snapshot
 
 
 def _remove_duplicate_dag_ids(
@@ -551,7 +586,8 @@ def _remove_duplicate_dag_ids(
 ) -> tuple[list[DagSource], list[DagParseIssue]]:
     conflicts: dict[str, set[str]] = {}
     for issue in prior_issues:
-        if issue.duplicate and issue.dag_id is not None:
+        # 每条带 ID 的错误都对应已声明的定义，校验或序列化失败也不能让同名定义获选。
+        if issue.dag_id is not None:
             conflicts.setdefault(issue.dag_id, set()).add(issue.file_path.as_posix())
     by_dag_id: dict[str, list[DagSource]] = {}
     for source in sources:
@@ -619,11 +655,7 @@ def _snapshot_dag(dag: DAG) -> dict[str, Any]:
         "tags": list(dag.tags),
         "max_active_tasks": dag.max_active_tasks,
         "max_active_runs": dag.max_active_runs,
-        "source_sha256": dag._easyflow_source_sha256,
-        "dependency_hashes": dag._easyflow_dependency_hashes,
-        "dependency_targets": dag._easyflow_dependency_targets,
-        "imports": dag._easyflow_imports,
-        "missing_imports": dag._easyflow_missing_imports,
+        "source": vars(dag._easyflow_source_snapshot),
         "tasks": [_snapshot_task(dag, task) for task in dag.tasks],
     }
 
@@ -660,11 +692,7 @@ def _restore_snapshot(snapshot: dict[str, Any]) -> DAG:
     for item in snapshot["tasks"]:
         for upstream in item["upstream"]:
             dag.get_task(upstream).set_downstream(dag.get_task(item["task_id"]))
-    dag._easyflow_source_sha256 = snapshot["source_sha256"]
-    dag._easyflow_dependency_hashes = snapshot["dependency_hashes"]
-    dag._easyflow_dependency_targets = snapshot["dependency_targets"]
-    dag._easyflow_imports = snapshot["imports"]
-    dag._easyflow_missing_imports = snapshot["missing_imports"]
+    _SourceSnapshot(**snapshot["source"]).attach(dag)
     dag._easyflow_snapshot = True
     return dag
 
@@ -731,6 +759,7 @@ def _write_snapshot(file_path: str, output_path: str) -> None:
                 issues.append(DagParseIssue(path, source.dag_id, str(exc)))
         payload = {
             "dags": dags,
+            "file_snapshot": vars(result.file_snapshot) if result.file_snapshot else None,
             "issues": [
                 {"dag_id": issue.dag_id, "message": issue.message, "duplicate": issue.duplicate}
                 for issue in issues
