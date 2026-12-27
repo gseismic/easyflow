@@ -14,6 +14,7 @@ from typing import Any
 
 from easyflow._internal.dag_parser import (
     PARSER_TIMEOUT_SECONDS,
+    DagSourceChanged,
     definition_hash_for_dag,
     open_dag_from_file,
 )
@@ -22,10 +23,12 @@ from easyflow._internal.persistent_runner import (
     PersistentXComStore,
 )
 from easyflow._internal.state_store import (
+    WORKER_SLOT_SECONDS,
     DagPaused,
     SchedulerFence,
     SchedulerLeaseLost,
     SQLiteStateStore,
+    TaskCapacityFull,
     task_retry_settings,
 )
 from easyflow._time import now_us, utc_datetime
@@ -37,6 +40,8 @@ class _WorkerOutcome(IntEnum):
     LEASE_LOST = 1
     DAG_PAUSED = 2
     STARTUP_TIMEOUT = 3
+    CAPACITY_LOST = 4
+    DEFINITION_CHANGED = 5
 
 
 class _WorkerReadiness(IntEnum):
@@ -51,6 +56,7 @@ class _Worker:
     outcome: Any
     startup_deadline: float
     previous_try_number: int
+    token: str
 
 
 def _signal_worker_group(worker: _Worker, sig: int) -> bool:
@@ -132,6 +138,7 @@ class LocalExecutor:
         self.should_continue = should_continue or (lambda: True)
         self.scheduler_fence = scheduler_fence
         self.wait_for_retry = wait_for_retry
+        self.definition_changed = False
 
     def run(self) -> dict[str, TaskInstanceState | None]:
         active: dict[str, _Worker] = {}
@@ -139,16 +146,22 @@ class LocalExecutor:
             return self._run(active)
         finally:
             _stop_workers(active.values())
+            for worker in active.values():
+                self.store.release_worker_slot(worker.token)
 
     def _run(self, active: dict[str, _Worker]) -> dict[str, TaskInstanceState | None]:
         context = multiprocessing.get_context("spawn")
         ordered_tasks = self.dag.topological_sort()
         max_active = min(self.parallelism, self.max_active_tasks)
+        renew_at = time.monotonic() + WORKER_SLOT_SECONDS / 3
 
         while True:
             if not self.should_continue():
                 return self.store.list_task_states(self.dag.dag_id, self.run_id)
             self._reap_workers(active)
+            if active and time.monotonic() >= renew_at:
+                self.store.renew_worker_slots([worker.token for worker in active.values()])
+                renew_at = time.monotonic() + WORKER_SLOT_SECONDS / 3
 
             record = self.store.get_dag_run(self.dag.dag_id, self.run_id)
             if record is not None and record.state == "failed":
@@ -166,7 +179,19 @@ class LocalExecutor:
                 ):
                     _stop_workers([worker], force=True)
                     active.pop(task_id)
+                    self.store.release_worker_slot(worker.token)
             task_states = self.store.list_task_states(self.dag.dag_id, self.run_id)
+            if self.definition_changed:
+                if active:
+                    time.sleep(0.05)
+                    continue
+                if record is not None:
+                    self.store.fail_dag_run_definition_changed(
+                        dag_id=self.dag.dag_id, run_id=self.run_id,
+                        expected_hash=record.definition_hash, actual_hash="<changed>",
+                        scheduler_fence=self.scheduler_fence,
+                    )
+                return task_states
             if not active and all(
                 state in TERMINAL_STATES for state in task_states.values()
             ):
@@ -174,6 +199,7 @@ class LocalExecutor:
 
             progressed = False
             waiting_retry = False
+            waiting_capacity = False
             if self.store.is_dag_paused(self.dag.dag_id):
                 if active:
                     time.sleep(0.05)
@@ -250,55 +276,68 @@ class LocalExecutor:
             for task in ready_tasks:
                 if len(set(active) | existing_running) >= max_active:
                     break
-                # 启动监控读取单字节标志，避免等待被强制终止的子进程释放锁。
-                ready = context.Value("b", 0, lock=False)
-                # 仅在子进程退出后读取控制结果，任务退出码仍用于任务自身。
-                outcome = context.Value("b", 0, lock=False)
-                previous_try_number = self.store.task_try_number(
-                    self.dag.dag_id, self.run_id, task.task_id
-                )
-                startup_deadline = time.monotonic() + PARSER_TIMEOUT_SECONDS
-                process = context.Process(
-                    target=run_local_task_worker,
-                    args=(
-                        self.store.database_url,
-                        self.dag.dag_id,
-                        self.file_path,
-                        self.run_id,
-                        task.task_id,
-                        self.conf,
-                        self.log_root,
-                        self.task_lease_seconds,
-                        self.scheduler_fence,
-                        ready,
-                        outcome,
-                        startup_deadline,
-                    ),
-                )
+                token = uuid.uuid4().hex
                 try:
-                    process.start()
-                except Exception as exc:  # noqa: BLE001 - 子进程启动失败须归还已占用的任务容量。
+                    reserved = self.store.reserve_worker_slot(
+                        self.dag.dag_id, self.run_id, task.task_id, token,
+                        scheduler_fence=self.scheduler_fence,
+                    )
+                except DagPaused:
+                    break
+                if not reserved:
+                    waiting_capacity = True
+                    break
+                try:
+                    active[task.task_id] = self._start_worker(context, task.task_id, token)
+                except Exception as exc:  # noqa: BLE001 - 记录启动失败，避免无限重启。
                     self._fail_startup(
                         task.task_id,
-                        previous_try_number,
+                        self.store.task_try_number(self.dag.dag_id, self.run_id, task.task_id),
                         f"Worker 启动失败: {type(exc).__name__}: {exc}",
                     )
-                    progressed = True
-                    continue
-                active[task.task_id] = _Worker(
-                    process, ready, outcome, startup_deadline, previous_try_number
-                )
+                finally:
+                    if task.task_id not in active:
+                        self.store.release_worker_slot(token)
                 progressed = True
 
             if not progressed:
-                if active:
-                    time.sleep(0.05)
-                    continue
-                if waiting_retry and self.wait_for_retry:
+                if active or waiting_capacity or (waiting_retry and self.wait_for_retry):
                     time.sleep(0.05)
                     continue
                 return task_states
             time.sleep(0.01)
+
+    def _start_worker(self, context: Any, task_id: str, token: str) -> _Worker:
+        # 启动监控读取单字节标志，避免等待被强制终止的子进程释放锁。
+        ready = context.Value("b", 0, lock=False)
+        # 仅在子进程退出后读取控制结果，任务退出码仍用于任务自身。
+        outcome = context.Value("b", 0, lock=False)
+        previous_try_number = self.store.task_try_number(
+            self.dag.dag_id, self.run_id, task_id
+        )
+        startup_deadline = time.monotonic() + PARSER_TIMEOUT_SECONDS
+        process = context.Process(
+            target=run_local_task_worker,
+            args=(
+                self.store.database_url,
+                self.dag.dag_id,
+                self.file_path,
+                self.run_id,
+                task_id,
+                self.conf,
+                self.log_root,
+                self.task_lease_seconds,
+                self.scheduler_fence,
+                ready,
+                outcome,
+                startup_deadline,
+                token,
+            ),
+        )
+        process.start()
+        return _Worker(
+            process, ready, outcome, startup_deadline, previous_try_number, token
+        )
 
     def _reap_workers(self, active: dict[str, _Worker]) -> None:
         for task_id, worker in list(active.items()):
@@ -314,9 +353,13 @@ class LocalExecutor:
                 timed_out = True
             process.join(timeout=0)
             active.pop(task_id)
+            self.store.release_worker_slot(worker.token)
             if worker.outcome.value == _WorkerOutcome.LEASE_LOST:
                 raise SchedulerLeaseLost("scheduler lease 已丢失，停止调度。")
-            if worker.outcome.value == _WorkerOutcome.DAG_PAUSED:
+            if worker.outcome.value == _WorkerOutcome.DEFINITION_CHANGED:
+                self.definition_changed = True
+                continue
+            if worker.outcome.value in {_WorkerOutcome.DAG_PAUSED, _WorkerOutcome.CAPACITY_LOST}:
                 continue
             state = self.store.get_task_state(self.dag.dag_id, self.run_id, task_id)
             if not timed_out and (state == TaskInstanceState.RUNNING or process.exitcode != 0):
@@ -390,6 +433,7 @@ def run_local_task_worker(
     ready: Any,
     outcome: Any,
     startup_deadline: float,
+    token: str,
 ) -> None:
     if os.name == "posix":
         os.setsid()
@@ -411,13 +455,12 @@ def run_local_task_worker(
             actual_hash != record.definition_hash or loaded_hash != record.definition_hash
         ):
             store.fail_dag_run_definition_changed(
-                dag_id=dag_id,
-                run_id=run_id,
+                dag_id=dag_id, run_id=run_id,
                 expected_hash=record.definition_hash,
-                actual_hash=(
-                    actual_hash if actual_hash != record.definition_hash else loaded_hash
-                ),
+                actual_hash=actual_hash if actual_hash != record.definition_hash else loaded_hash,
+                scheduler_fence=scheduler_fence,
             )
+            outcome.value = _WorkerOutcome.DEFINITION_CHANGED
             return
         task = dag.get_task(task_id)
         runner = PersistentDagRunner(
@@ -436,7 +479,13 @@ def run_local_task_worker(
                 conf=conf,
                 xcom_store=xcom_store,
                 single_attempt=True,
+                worker_token=token,
+                file_path=file_path,
             )
+        except DagSourceChanged:
+            outcome.value = _WorkerOutcome.DEFINITION_CHANGED
+        except TaskCapacityFull:
+            outcome.value = _WorkerOutcome.CAPACITY_LOST
         except SchedulerLeaseLost:
             outcome.value = _WorkerOutcome.LEASE_LOST
         except DagPaused:

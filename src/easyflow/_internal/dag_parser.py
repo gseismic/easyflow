@@ -211,6 +211,39 @@ def load_dag_snapshot(file_path: str | Path, dag_id: str) -> DAG:
     raise DagSourceChanged("解析期间 DAG 源码或本地依赖持续变化，请重试。")
 
 
+def inspect_remaining_definitions(path: Path) -> Callable[[str], bool]:
+    """仅供完整扫描后复核缺失 ID，返回可在事务内快速复查的判断。"""
+    try:
+        before = path.stat()
+    except FileNotFoundError:
+        def still_missing(_dag_id: str) -> bool:
+            try:
+                path.stat()
+            except FileNotFoundError:
+                return True
+            return False
+
+        return still_missing
+    if path.resolve() != path or path.suffix != ".py":
+        return lambda _: False
+    result = inspect_dags_from_file(path)
+    remaining = {source.dag_id for source in result.sources}
+
+    def confirmed_missing(dag_id: str) -> bool:
+        current = path.stat()
+        return (
+            not result.issues
+            and dag_id not in remaining
+            and current.st_ino == before.st_ino
+            and current.st_ctime_ns == before.st_ctime_ns
+            and current.st_mtime_ns == before.st_mtime_ns
+            and current.st_size == before.st_size
+            and all(dag_source_is_current(source.dag, path) for source in result.sources)
+        )
+
+    return confirmed_missing
+
+
 def refresh_dag_source(source: DagSource) -> DagSource:
     if dag_source_is_current(source.dag, source.file_path):
         return source

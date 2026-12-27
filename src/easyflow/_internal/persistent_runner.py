@@ -426,14 +426,25 @@ class PersistentDagRunner:
                     break
                 ready_tasks.append(task)
             for task in ready_tasks:
-                self._run_task_until_terminal(
-                    dag=dag,
-                    task=task,
-                    run_id=run_id,
-                    logical_date=logical_date,
-                    conf=conf,
-                    xcom_store=xcom_store,
-                )
+                try:
+                    self._run_task_until_terminal(
+                        dag=dag,
+                        task=task,
+                        run_id=run_id,
+                        logical_date=logical_date,
+                        conf=conf,
+                        xcom_store=xcom_store,
+                        file_path=file_path,
+                    )
+                except DagSourceChanged:
+                    failed = self.store.fail_dag_run_definition_changed(
+                        dag_id=dag.dag_id, run_id=run_id, expected_hash=record.definition_hash,
+                        actual_hash="<changed>", scheduler_fence=self.scheduler_fence,
+                    )
+                    return PersistentRunResult(
+                        dag.dag_id, run_id, DagRunState.FAILED if failed else DagRunState.RUNNING,
+                        self.store.list_task_states(dag.dag_id, run_id),
+                    )
                 progressed = True
             if not progressed:
                 return PersistentRunResult(
@@ -532,7 +543,13 @@ class PersistentDagRunner:
         conf: dict[str, Any],
         xcom_store: PersistentXComStore,
         single_attempt: bool = False,
+        file_path: str | Path | None = None,
+        worker_token: str | None = None,
     ) -> None:
+        def check_definition() -> None:
+            if file_path is not None and not dag_source_is_current(dag, file_path):
+                raise DagSourceChanged("领取任务前 DAG 源码或本地依赖已改变。")
+
         retries = _resolve_retries(dag, task)
         delay, factor, maximum = task_retry_settings(dag, task)
         while self.should_continue():
@@ -563,8 +580,13 @@ class PersistentDagRunner:
                     lease_seconds=self.task_lease_seconds,
                     scheduler_fence=self.scheduler_fence,
                     max_active_tasks=dag.max_active_tasks,
+                    worker_token=worker_token,
+                    check_definition=check_definition,
                 )
             except TaskCapacityFull:
+                if single_attempt:
+                    # 预留后发生降容，交回父进程等待，下次启动重新加载 DAG。
+                    raise
                 time.sleep(0.05)
                 continue
             except DagPaused:

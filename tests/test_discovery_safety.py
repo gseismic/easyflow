@@ -56,3 +56,58 @@ def test_scheduler_once_reports_total_discovery_failure(tmp_path, capsys):
     (tmp_path / "bad.py").write_text("def oops(")
     assert main(args) == 1
     assert "DAG_PARSE_ISSUE" in capsys.readouterr().err
+
+
+def test_removed_id_requires_clean_scan_and_stable_definition(tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+
+    from easyflow._internal.dag_parser import load_dag_snapshot
+    from easyflow._internal.persistent_runner import PersistentDagRunner
+
+    path = tmp_path / "multi.py"
+    original = "from easyflow.sdk import DAG\na = DAG('old')\nb = DAG('keep')\n"
+    path.write_text(original)
+    store = SQLiteStateStore(str(tmp_path / "db"))
+    runner = PersistentDagRunner(store, log_root=tmp_path / "logs")
+    run = runner.create_manual_run(
+        load_dag_snapshot(path, "old"), file_path=path, logical_date=datetime.now(UTC)
+    )
+    args = ["scheduler", "--once", "--dags-folder", str(tmp_path), "--database-url", store.database_url]
+    renamed = original.replace("'old'", "'renamed'")
+    path.write_text(renamed)
+    broken = tmp_path / "broken.py"
+    broken.write_text("bad syntax")
+    assert main(args) == 0
+    assert store.get_dag_run("old", run).state == "queued"
+    broken.unlink()
+    fail = SQLiteStateStore.fail_dag_run_definition_changed
+
+    def restore_before_write(self, **kwargs):
+        path.write_text(renamed + "c = DAG('old')\n")
+        return fail(self, **kwargs)
+
+    with monkeypatch.context() as context:
+        context.setattr(SQLiteStateStore, "fail_dag_run_definition_changed", restore_before_write)
+        assert main(args) == 0
+        assert store.get_dag_run("old", run).state == "queued"
+    path.write_text(renamed)
+    assert main(args) == 0
+    assert store.get_dag_run("old", run).state == "failed"
+    assert store.list_audit_actions().count(("dag_definition_changed", "old", run)) == 1
+
+
+def test_upgrade_v4_adds_worker_slots_and_uses_active_run_index(tmp_path):
+    import sqlite3
+
+    store = SQLiteStateStore(str(tmp_path / "db"))
+    store.init_db()
+    with sqlite3.connect(store.path) as db:
+        db.executescript("DROP TABLE worker_slot; DROP INDEX ix_dag_run_active; PRAGMA user_version=4;")
+    assert "worker_slot" in store.list_tables()
+    with sqlite3.connect(store.path) as db:
+        plan = db.execute(
+            "EXPLAIN QUERY PLAN SELECT r.dag_id, r.run_id, r.definition_hash, d.file_path "
+            "FROM dag_run r JOIN dag_definition d ON r.dag_id=d.dag_id "
+            "WHERE r.state IN ('queued','running') AND d.file_path IS NOT NULL"
+        ).fetchall()
+        assert any("ix_dag_run_active" in step[-1] for step in plan), plan

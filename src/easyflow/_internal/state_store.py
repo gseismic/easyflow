@@ -32,7 +32,8 @@ from easyflow.sdk.states import DagRunState, TaskInstanceState
 from easyflow.sdk.xcom import encode_xcom
 
 MAX_XCOM_BYTES = 1_048_576
-_SCHEMA_VERSION = 4
+_SCHEMA_VERSION = 5
+WORKER_SLOT_SECONDS = 30
 
 
 class DagRunCapacityError(StateConflictError):
@@ -119,6 +120,9 @@ ON dag_run(dag_id, queued_at DESC);
 CREATE INDEX IF NOT EXISTS ix_dag_run_dag_state
 ON dag_run(dag_id, state);
 
+CREATE INDEX IF NOT EXISTS ix_dag_run_active
+ON dag_run(dag_id, run_id, definition_hash) WHERE state IN ('queued', 'running');
+
 CREATE INDEX IF NOT EXISTS ix_dag_run_dag_logical_date
 ON dag_run(dag_id, logical_date);
 
@@ -148,6 +152,15 @@ CREATE TABLE IF NOT EXISTS task_instance (
 
 CREATE INDEX IF NOT EXISTS ix_running_task_expiration
 ON task_instance(lease_expires_at) WHERE state = 'running';
+
+CREATE TABLE IF NOT EXISTS worker_slot (
+    token TEXT PRIMARY KEY,
+    dag_id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    UNIQUE(dag_id, run_id, task_id)
+);
 
 CREATE TABLE IF NOT EXISTS task_try (
     dag_id TEXT NOT NULL,
@@ -825,6 +838,46 @@ class SQLiteStateStore:
             )
         return True
 
+    def reserve_worker_slot(
+        self, dag_id: str, run_id: str, task_id: str, token: str,
+        *, scheduler_fence: SchedulerFence | None = None,
+    ) -> bool:
+        """父进程在启动前预留，回收进程后释放。父进程丢失时由租期兜底。"""
+        with self._connect() as connection:
+            # 满载轮询只读。取得写锁后必须再次核对容量。
+            if not _has_task_capacity(connection, _utc_now()):
+                return False
+            connection.execute("BEGIN IMMEDIATE")
+            _assert_scheduler_lease(connection, scheduler_fence)
+            if _is_dag_paused(connection, dag_id):
+                raise DagPaused(f"DAG {dag_id!r} 已暂停。")
+            now = _utc_now()
+            if not _has_task_capacity(connection, now):
+                return False
+            connection.execute("DELETE FROM worker_slot WHERE expires_at <= ?", (now,))
+            return connection.execute(
+                "INSERT INTO worker_slot(token, dag_id, run_id, task_id, expires_at) "
+                "SELECT ?, dag_id, run_id, task_id, ? FROM task_instance t "
+                "JOIN dag_run r USING(dag_id, run_id) "
+                "WHERE dag_id=? AND run_id=? AND task_id=? AND map_index=-1 "
+                "AND t.state='queued' AND r.state IN ('queued','running') "
+                "ON CONFLICT(dag_id,run_id,task_id) DO NOTHING",
+                (token, now + WORKER_SLOT_SECONDS * 1_000_000, dag_id, run_id, task_id),
+            ).rowcount == 1
+
+    def renew_worker_slots(self, tokens: list[str]) -> None:
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            now = _utc_now()
+            connection.executemany(
+                "UPDATE worker_slot SET expires_at=? WHERE token=? AND expires_at>?",
+                [(now + WORKER_SLOT_SECONDS * 1_000_000, token, now) for token in tokens],
+            )
+
+    def release_worker_slot(self, token: str) -> None:
+        with self._connect() as connection:
+            connection.execute("DELETE FROM worker_slot WHERE token=?", (token,))
+
     def start_task_try(
         self,
         dag_id: str,
@@ -836,6 +889,8 @@ class SQLiteStateStore:
         now: int | datetime | None = None,
         scheduler_fence: SchedulerFence | None = None,
         max_active_tasks: int | None = None,
+        worker_token: str | None = None,
+        check_definition: Callable[[], None] | None = None,
     ) -> int | None:
         if max_active_tasks is not None and max_active_tasks < 1:
             raise ValueError("max_active_tasks 必须大于 0。")
@@ -883,15 +938,13 @@ class SQLiteStateStore:
                 raise StateConflictError(
                     f"TaskInstance {task_id} 当前状态 {state!r} 不能开始新 try。"
                 )
-            capacity = connection.execute(
-                "SELECT value FROM runtime_config WHERE key = 'parallelism'"
+            reserved = connection.execute(
+                "SELECT token FROM worker_slot WHERE dag_id=? AND run_id=? AND task_id=? "
+                "AND expires_at>?", (dag_id, run_id, task_id, now_us),
             ).fetchone()
-            running = connection.execute(
-                "SELECT COUNT(*) FROM task_instance WHERE state = 'running' "
-                "AND (lease_expires_at IS NULL OR lease_expires_at > ?)",
-                (now_us,),
-            ).fetchone()[0]
-            if running >= (capacity[0] if capacity else 1):
+            if (reserved[0] if reserved else None) != worker_token:
+                raise TaskCapacityFull("任务启动槽位已变更。")
+            if not _has_task_capacity(connection, now_us, reserved=reserved is not None):
                 raise TaskCapacityFull("实例任务并发已达到上限。")
             if max_active_tasks is not None:
                 run_running = connection.execute(
@@ -904,6 +957,8 @@ class SQLiteStateStore:
                     raise TaskCapacityFull(
                         "当前运行的任务并发已达到 max_active_tasks 上限。"
                     )
+            if check_definition is not None:
+                check_definition()
             next_try = int(try_number) + 1
             updated = connection.execute(
                 """
@@ -1554,6 +1609,8 @@ class SQLiteStateStore:
         self, root: Path, present: set[str], scheduler_fence: SchedulerFence,
         dag_id: str | None = None,
     ) -> None:
+        from easyflow._internal.dag_parser import inspect_remaining_definitions
+
         root = root.resolve()
         with self._connect() as connection:
             rows = connection.execute(
@@ -1561,17 +1618,26 @@ class SQLiteStateStore:
                 "JOIN dag_definition d ON r.dag_id=d.dag_id "
                 "WHERE r.state IN ('queued','running') AND d.file_path IS NOT NULL"
             ).fetchall()
+        checks: dict[Path, Callable[[str], bool]] = {}
         for name, run_id, digest, file_path in rows:
             if name in present or (dag_id is not None and name != dag_id):
                 continue
             path = Path(file_path)
-            if not path.is_relative_to(root):
+            if not path.is_relative_to(root) or any(
+                part.startswith(".") or part == "__pycache__" for part in path.relative_to(root).parts
+            ):
                 continue
+            if path not in checks:
+                try:
+                    checks[path] = inspect_remaining_definitions(path)
+                except (OSError, RuntimeError):
+                    continue
             with self.run_lock(name, run_id) as acquired:
                 if acquired:
                     self.fail_dag_run_definition_changed(
                         dag_id=name, run_id=run_id, expected_hash=digest,
-                        actual_hash="<missing>", scheduler_fence=scheduler_fence, missing_source=path,
+                        actual_hash="<missing>", scheduler_fence=scheduler_fence,
+                        missing_source=(path, checks[path]),
                     )
 
     def fail_dag_run_definition_changed(
@@ -1582,7 +1648,7 @@ class SQLiteStateStore:
         expected_hash: str | None,
         actual_hash: str,
         scheduler_fence: SchedulerFence | None = None,
-        missing_source: Path | None = None,
+        missing_source: tuple[Path, Callable[[str], bool]] | None = None,
     ) -> bool:
         """结束定义失配运行；仍有运行中任务持有租约时返回 False，等待再次扫描。"""
         payload = {
@@ -1594,18 +1660,16 @@ class SQLiteStateStore:
             connection.execute("BEGIN IMMEDIATE")
             _assert_scheduler_lease(connection, scheduler_fence)
             if missing_source is not None:
+                path, confirmed_missing = missing_source
                 current_path = connection.execute(
                     "SELECT file_path FROM dag_definition WHERE dag_id=?", (dag_id,)
                 ).fetchone()
-                if current_path != (str(missing_source),):
+                if current_path != (str(path),):
                     return False
                 try:
-                    missing_source.stat()
-                except FileNotFoundError:
-                    pass
-                except OSError:
-                    return False
-                else:
+                    if not confirmed_missing(dag_id):
+                        return False
+                except (OSError, RuntimeError):
                     return False
             now = _utc_now()
             # 使用持久化任务列表，覆盖新定义中已删除的任务；只终止失效租约。
@@ -2025,6 +2089,23 @@ class ClearTaskResult:
     to_clear: list[str]
     blocked: list[ClearBlockedTask]
     dry_run: bool
+
+
+def _has_task_capacity(
+    connection: sqlite3.Connection, now: int, *, reserved: bool = False
+) -> bool:
+    # 启动、运行和退出中的同一个 Worker 只占一份容量。已预留者领取时
+    # 只与实际运行任务比较，降低上限后仍能逐一领取，不会相互等待。
+    occupied = (
+        "SELECT dag_id, run_id, task_id FROM task_instance WHERE state='running' "
+        "AND (lease_expires_at IS NULL OR lease_expires_at > :now)"
+    )
+    if not reserved:
+        occupied += " UNION SELECT dag_id, run_id, task_id FROM worker_slot WHERE expires_at > :now"
+    return bool(connection.execute(
+        "SELECT COUNT(*) < COALESCE((SELECT value FROM runtime_config "
+        f"WHERE key='parallelism'), 1) FROM ({occupied})", {"now": now},
+    ).fetchone()[0])
 
 
 def _assert_scheduler_lease(
