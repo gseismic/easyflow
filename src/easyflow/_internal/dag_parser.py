@@ -51,6 +51,7 @@ class DagParseIssue:
     file_path: Path
     dag_id: str | None
     message: str
+    duplicate: bool = False
 
 
 @dataclass(frozen=True)
@@ -178,7 +179,7 @@ class AsyncDagDiscovery:
         issues = [
             issue for _, _, result in self.entries.values() for issue in result.issues
         ]
-        sources, duplicate_issues = _remove_duplicate_dag_ids(sources)
+        sources, duplicate_issues = _remove_duplicate_dag_ids(sources, issues)
         issues.extend(duplicate_issues)
         return DagDiscoveryResult(
             sorted(
@@ -284,7 +285,7 @@ def inspect_dags_from_file(
                 for item in payload["dags"]
             ]
             issues = [
-                DagParseIssue(path, item["dag_id"], item["message"])
+                DagParseIssue(path, item["dag_id"], item["message"], item["duplicate"])
                 for item in payload["issues"]
             ]
         except (KeyError, TypeError, ValueError, OSError) as exc:
@@ -303,7 +304,7 @@ def _inspect_dag_file(path: Path) -> Iterator[DagDiscoveryResult]:
             sources, issues = _sources_from_module(module, path, finder)
         except Exception as exc:  # noqa: BLE001 - 隔离用户 DAG 模块顶层代码的异常。
             sources, issues = [], [DagParseIssue(path, None, str(exc))]
-        sources, duplicate_issues = _remove_duplicate_dag_ids(sources)
+        sources, duplicate_issues = _remove_duplicate_dag_ids(sources, issues)
         issues.extend(duplicate_issues)
         yield DagDiscoveryResult(sources, issues)
 
@@ -340,7 +341,7 @@ def discover_dag_sources(
             for source in result.sources
             if dag_id is None or source.dag_id == dag_id
         )
-    sources, duplicate_issues = _remove_duplicate_dag_ids(sources)
+    sources, duplicate_issues = _remove_duplicate_dag_ids(sources, issues)
     issues.extend(duplicate_issues)
     return DagDiscoveryResult(
         sources=sorted(
@@ -428,10 +429,16 @@ def _source_is_current(
         and file_hash(file_path) != source_sha256
     ):
         return False
-    for origin, (module_name, search_path) in getattr(dag, "_easyflow_imports", {}).items():
-        spec = PathFinder.find_spec(module_name, search_path)
-        if spec is None or spec.origin != origin:
-            return False
+    try:
+        for origin, (module_name, search_path) in getattr(dag, "_easyflow_imports", {}).items():
+            spec = PathFinder.find_spec(module_name, search_path)
+            if spec is None or spec.origin != origin:
+                return False
+        for module_name, search_path in getattr(dag, "_easyflow_missing_imports", ()):
+            if PathFinder.find_spec(module_name, search_path) is not None:
+                return False
+    except Exception:  # noqa: BLE001 - 包结构或导入器异常只使此文件的快照失效。
+        return False
     return all(
         dependency_target(name) == target
         for name, target in getattr(dag, "_easyflow_dependency_targets", {}).items()
@@ -442,7 +449,7 @@ def _source_is_current(
 
 
 def dag_source_is_current(dag: DAG, file_path: str | Path) -> bool:
-    if getattr(dag, "_easyflow_imports", None):
+    if getattr(dag, "_easyflow_imports", None) or getattr(dag, "_easyflow_missing_imports", None):
         PathFinder.invalidate_caches()
     return _source_is_current(dag, Path(file_path), _file_hash, _dependency_target)
 
@@ -493,6 +500,7 @@ def _sources_from_module(
                 if hashes.setdefault(target, digest) != digest:
                     raise DagSourceChanged(f"解析期间本地依赖已改变：{target}")
             dag._easyflow_imports = finder.resolutions.copy()
+            dag._easyflow_missing_imports = finder.missing_imports.copy()
             dag._easyflow_dependency_hashes = hashes
             dag._easyflow_dependency_targets = {
                 name: target for name, (target, _) in dependencies.items()
@@ -506,7 +514,12 @@ def _sources_from_module(
 
 def _remove_duplicate_dag_ids(
     sources: list[DagSource],
+    prior_issues: list[DagParseIssue],
 ) -> tuple[list[DagSource], list[DagParseIssue]]:
+    conflicts: dict[str, set[str]] = {}
+    for issue in prior_issues:
+        if issue.duplicate and issue.dag_id is not None:
+            conflicts.setdefault(issue.dag_id, set()).add(issue.file_path.as_posix())
     by_dag_id: dict[str, list[DagSource]] = {}
     for source in sources:
         by_dag_id.setdefault(source.dag_id, []).append(source)
@@ -514,16 +527,18 @@ def _remove_duplicate_dag_ids(
     unique_sources: list[DagSource] = []
     issues: list[DagParseIssue] = []
     for dag_id, group in by_dag_id.items():
-        if len(group) == 1:
+        if len(group) == 1 and dag_id not in conflicts:
             unique_sources.append(group[0])
             continue
-        files = ", ".join(sorted(source.file_path.as_posix() for source in group))
-        for source in group:
+        paths = {source.file_path for source in group}
+        files = ", ".join(sorted({path.as_posix() for path in paths} | conflicts.get(dag_id, set())))
+        for path in sorted(paths):
             issues.append(
                 DagParseIssue(
-                    source.file_path,
+                    path,
                     dag_id,
                     f"发现重复 dag_id {dag_id!r}，候选文件: {files}",
+                    duplicate=True,
                 )
             )
     return unique_sources, issues
@@ -575,6 +590,7 @@ def _snapshot_dag(dag: DAG) -> dict[str, Any]:
         "dependency_hashes": dag._easyflow_dependency_hashes,
         "dependency_targets": dag._easyflow_dependency_targets,
         "imports": dag._easyflow_imports,
+        "missing_imports": dag._easyflow_missing_imports,
         "tasks": [_snapshot_task(dag, task) for task in dag.tasks],
     }
 
@@ -615,6 +631,7 @@ def _restore_snapshot(snapshot: dict[str, Any]) -> DAG:
     dag._easyflow_dependency_hashes = snapshot["dependency_hashes"]
     dag._easyflow_dependency_targets = snapshot["dependency_targets"]
     dag._easyflow_imports = snapshot["imports"]
+    dag._easyflow_missing_imports = snapshot["missing_imports"]
     dag._easyflow_snapshot = True
     return dag
 
@@ -682,7 +699,7 @@ def _write_snapshot(file_path: str, output_path: str) -> None:
         payload = {
             "dags": dags,
             "issues": [
-                {"dag_id": issue.dag_id, "message": issue.message}
+                {"dag_id": issue.dag_id, "message": issue.message, "duplicate": issue.duplicate}
                 for issue in issues
             ],
         }

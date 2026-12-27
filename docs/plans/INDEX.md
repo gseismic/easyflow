@@ -85,3 +85,4 @@
 - 2026-12-25 01:40 Asia/Shanghai，[工作流列表时间修复结果](PLAN-20261225-001-model-unknown-workflow-list-time-OUTCOME.md)，已完成（WORKTREE）。40 项前端、93 项 Web 后端、生产构建和浏览器回归通过，实际运行时间与临时库一致。
 - 2026-12-25 02:26 Asia/Shanghai，[Web 与调度器使用说明计划](PLAN-20261225-002-model-unknown-web-scheduler-usage.md)，进行中。同步 README 和 easyflow-usage，验证两种启动方式。
 - 2026-12-25 02:31 Asia/Shanghai，[Web 与调度器使用说明结果](PLAN-20261225-002-model-unknown-web-scheduler-usage-OUTCOME.md)，已完成（WORKTREE）。默认路径和教程路径的启动、独立重启、离线排队和恢复执行通过验证。
+- 2026-12-28 05:16 Asia/Shanghai，[17 项审查修复计划](PLAN-20261228-001-model-unknown-review-fix-loop.md)，进行中。覆盖发现、调度、SDK、CLI 和 Web。

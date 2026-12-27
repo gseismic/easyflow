@@ -310,3 +310,32 @@ def test_web_backfill_preview_rejects_oversized_range(tmp_path):
         json={"start_date": "2026-07-01T00:00:00", "end_date": "2026-07-01"},
     )
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize("during_clear", [False, True])
+def test_clear_rejects_new_optional_dependency(review_workflow, monkeypatch, during_clear):
+    service, client, runner, path, helper = review_workflow
+    helper.write_text(
+        "try:\n    from extra_settings import VALUE\n"
+        "except ModuleNotFoundError:\n    VALUE = 'fallback'\n"
+    )
+    source = service.source("demo", require_complete=True)
+    run_id = runner.create_manual_run(source.dag, file_path=path, logical_date=datetime.now(UTC))
+    assert runner.run_existing(source.dag, run_id=run_id, file_path=path).state.value == "success"
+    extra = path.with_name("extra_settings.py")
+    if during_clear:
+        clear = service.store.clear_task_instances
+
+        def add_module(**kwargs):
+            extra.write_text("VALUE = 'changed'\n")
+            return clear(**kwargs)
+
+        monkeypatch.setattr(service.store, "clear_task_instances", add_module)
+    else:
+        extra.write_text("VALUE = 'changed'\n")
+    response = client.post(
+        "/api/runs/clear", params={"dag_id": "demo", "run_id": run_id}, json={"task_ids": ["first"]}
+    )
+    assert response.status_code == 409, response.text
+    assert service.store.pull_xcom("demo", run_id, "first", "return_value") == "fallback"
+    assert not any(action == "tasks_clear" for action, _, _ in service.store.list_audit_actions())

@@ -20,6 +20,7 @@ class LocalSourceFinder:
     def __init__(self, dag_path: Path) -> None:
         self.dependencies: dict[str, tuple[str, str]] = {}
         self.resolutions: dict[str, tuple[str, list[str]]] = {}
+        self.missing_imports: list[tuple[str, list[str]]] = []
         self.roots = {dag_path.parent.resolve(), Path.cwd().resolve()}
         for parent in dag_path.parents:
             if (parent / "pyproject.toml").is_file() or (parent / ".git").exists():
@@ -46,15 +47,21 @@ class LocalSourceFinder:
 
     def find_spec(self, fullname, path=None, target=None):
         spec = PathFinder.find_spec(fullname, path, target)
-        if spec is not None and isinstance(spec.loader, SourceFileLoader):
+        if spec is None:
+            # 用户代码可能捕获 ModuleNotFoundError，之后新增的模块也会改变定义。
+            self.missing_imports.append((fullname, _search_path(path)))
+        elif isinstance(spec.loader, SourceFileLoader):
             origin = Path(spec.loader.path).absolute()
             resolved = origin.resolve()
             if self.is_local(origin, resolved):
-                self.resolutions[str(origin)] = (fullname, [str(Path(entry or ".").absolute())
-                                                           for entry in (sys.path if path is None else path)])
+                self.resolutions[str(origin)] = (fullname, _search_path(path))
                 spec.loader = _LocalSourceLoader(fullname, origin, resolved, self)
                 return spec
         return None
+
+
+def _search_path(path) -> list[str]:
+    return [str(Path(entry or ".").absolute()) for entry in (sys.path if path is None else path)]
 
 
 class _LocalSourceLoader(SourceFileLoader):

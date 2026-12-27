@@ -401,6 +401,8 @@ def scheduler(
                 require_sources=bool(file or dag_id),
             )
             _print_dag_parse_issues(parse_issues)
+            if parse_issues and not sources:
+                raise typer.Exit(1)
             summaries, issues = run_scheduler_once_for_sources(
                 sources=sources,
                 scan_root=Path(dags_folder) if not file and not parse_issues else None,

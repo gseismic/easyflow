@@ -20,6 +20,7 @@ from easyflow._internal.dag_parser import (
     DagSource,
     DagSourceChanged,
     definition_matches,
+    load_dag_snapshot,
     loaded_definition_hash,
 )
 from easyflow._internal.persistent_runner import PersistentDagRunner
@@ -778,9 +779,16 @@ class WebService:
     ) -> DagSource:
         try:
             current = self.source(record.dag_id, require_complete=True)
-            if source is not None and source.file_path != current.file_path:
+            if source is None:
+                # 隔离重载在写事务之前完成，事务内只复核来源和实际导入结果。
+                source = DagSource(
+                    record.dag_id, current.file_path,
+                    load_dag_snapshot(current.file_path, record.dag_id),
+                )
+            elif source.file_path != current.file_path or not definition_matches(
+                current, record.definition_hash
+            ):
                 raise DagSourceChanged(CLEAR_DEFINITION_MISMATCH)
-            source = current
         except (LookupError, OSError, ValueError) as exc:
             raise DagSourceChanged(CLEAR_DEFINITION_MISMATCH) from exc
         if not definition_matches(source, record.definition_hash):
