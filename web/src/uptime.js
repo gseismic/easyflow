@@ -8,6 +8,8 @@ export const uptimePeriods = {
 };
 
 export const recentHoursKey = "easyflow:uptime-hours:v1";
+// 安全整数微秒下界在 1684 年 7 月末。首个完整月及其首周在各时区均可表示。
+export const minimumUptimeDay = "1684-08-01";
 export function validRecentHours(value) {
   return /^(?:[1-9]\d{0,2})$/.test(String(value)) && Number(value) <= 168;
 }
@@ -65,13 +67,24 @@ export function shiftDay(day, offset) {
 export function periodBounds(day, period = "day") {
   const bounds = dayBounds(day);
   if (!bounds || !uptimePeriods[period]) return null;
-  if (period === "day") return bounds;
+  if (period === "day") return safeBounds(bounds.start, bounds.end);
   const date = bounds.start;
   const start = localDate(date.getFullYear(), date.getMonth(),
     period === "week" ? date.getDate() - (date.getDay() + 6) % 7 : 1);
   const end = localDate(start.getFullYear(), start.getMonth() + (period === "month" ? 1 : 0),
     period === "week" ? start.getDate() + 7 : 1);
-  return { start, end };
+  return safeBounds(start, end);
+}
+
+function safeBounds(start, end) {
+  try {
+    dateTimestamp(start);
+    dateTimestamp(end);
+    return { start, end };
+  } catch (error) {
+    if (error instanceof RangeError) return null;
+    throw error;
+  }
 }
 
 export function shiftPeriod(day, period, offset) {
@@ -84,6 +97,16 @@ export function shiftPeriod(day, period, offset) {
   const lastDay = new Date(bounds.start.getFullYear(), bounds.start.getMonth() + 1, 0).getDate();
   bounds.start.setDate(Math.min(wantedDay, lastDay));
   return localDay(bounds.start);
+}
+
+export function adjacentUptimeDay(day, period, offset, today = localDay()) {
+  const current = periodBounds(day, period);
+  if (!current) return null;
+  const shifted = shiftPeriod(day, period, offset);
+  const target = shifted < minimumUptimeDay ? minimumUptimeDay : shifted > today ? today : shifted;
+  const next = periodBounds(target, period);
+  if (!next || next.start.getTime() === current.start.getTime()) return null;
+  return target;
 }
 
 export function periodRange(day, period) {

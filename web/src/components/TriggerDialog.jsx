@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { post } from "../api";
-import { triggerDagUrl } from "../dagApi";
+import { api } from "../api";
+import { triggerDagUrl, triggerRequestBody } from "../dagApi";
 import Modal from "./Modal";
 
 export default function TriggerDialog({ dagId, paused, onClose, onDone }) {
@@ -21,15 +21,9 @@ export default function TriggerDialog({ dagId, paused, onClose, onDone }) {
     setBusy(true);
     setError("");
     try {
-      let value;
-      try {
-        value = JSON.parse(conf);
-      } catch {
-        throw new Error("运行参数必须是有效的 JSON 对象。");
-      }
-      if (!value || typeof value !== "object" || Array.isArray(value))
-        throw new Error("运行参数必须是 JSON 对象。");
-      const result = await post(triggerDagUrl(dagId), { conf: value });
+      const result = await api(triggerDagUrl(dagId), {
+        method: "POST", body: triggerRequestBody(conf),
+      });
       if (active.current) onDone(result);
     } catch (reason) {
       if (active.current) setError(reason.message);

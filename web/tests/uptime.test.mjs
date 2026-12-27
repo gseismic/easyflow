@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { dailyUptime, dayBounds, failureKey, failureRunHref, localDay, periodBounds, periodRange, readRecentHours, recentHoursKey, saveRecentHours, shiftDay, shiftPeriod, slotDescription, uptimeFailuresUrl, uptimeLogPreview, uptimeRunHref, uptimeSlotKey, uptimeTicks, uptimeUrl, validRecentHours } from "../src/uptime.js";
+import { adjacentUptimeDay, minimumUptimeDay, dailyUptime, dayBounds, failureKey, failureRunHref, localDay, periodBounds, periodRange, readRecentHours, recentHoursKey, saveRecentHours, shiftDay, shiftPeriod, slotDescription, uptimeFailuresUrl, uptimeLogPreview, uptimeRunHref, uptimeSlotKey, uptimeTicks, uptimeUrl, validRecentHours } from "../src/uptime.js";
 
 test("最近小时查询不依赖日历或浏览器时间，排序并保留特殊 ID", () => {
   const url = new URL(uptimeUrl(["b", "a/中文?+", "b"], "", "recent", 72), "http://localhost");
@@ -256,6 +256,32 @@ test("用微秒传递回拨周的日期边界，并保留精确输入的小数",
     process.env.TZ = "UTC";
     assert.equal(localTimestamp("2255-06-05T23:47:34.740991"), Number.MAX_SAFE_INTEGER);
     assert.throws(() => localTimestamp("2255-06-05T23:47:34.740992"), RangeError);
+  } finally {
+    if (original === undefined) delete process.env.TZ;
+    else process.env.TZ = original;
+  }
+});
+
+test("运行时段拒绝越界微秒，日周月翻页不越过最早日期和今天", () => {
+  const original = process.env.TZ;
+  try {
+    for (const zone of ["Asia/Shanghai", "America/New_York", "Pacific/Kiritimati"]) {
+      process.env.TZ = zone;
+      for (const period of ["day", "week", "month"]) {
+        for (const day of ["1600-01-01", "9999-12-31"]) {
+          assert.equal(periodBounds(day, period), null);
+          assert.equal(uptimeUrl(["demo"], day, period), null);
+        }
+        const url = new URL(uptimeUrl(["demo"], minimumUptimeDay, period), "http://localhost");
+        for (const key of ["start_at", "end_at", "day_boundaries"])
+          for (const stamp of url.searchParams.getAll(key)) assert(Number.isSafeInteger(Number(stamp)));
+        assert.equal(adjacentUptimeDay(minimumUptimeDay, period, -1), null);
+        const next = adjacentUptimeDay(minimumUptimeDay, period, 1);
+        assert.equal(adjacentUptimeDay(next, period, -1), minimumUptimeDay);
+        assert.equal(adjacentUptimeDay("2026-12-28", period, 1, "2026-12-28"), null);
+      }
+      assert.equal(adjacentUptimeDay("2026-11-30", "month", 1, "2026-12-02"), "2026-12-02");
+    }
   } finally {
     if (original === undefined) delete process.env.TZ;
     else process.env.TZ = original;
