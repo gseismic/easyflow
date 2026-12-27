@@ -197,6 +197,8 @@ def run_scheduler_once_for_sources(
     ) as heartbeat:
         if scan_root is not None:
             store.reconcile_removed_sources(scan_root, {s.dag_id for s in sources}, heartbeat.fence, scan_dag_id)
+            if scan_dag_id and not sources:
+                raise ValueError(f"DAG 目录 {scan_root.resolve()} 中未找到可运行 DAG {scan_dag_id!r}。")
         parallelism = store.configure_parallelism(
             parallelism or 1, override=parallelism is not None, scheduler_fence=heartbeat.fence,
         )
@@ -523,6 +525,8 @@ def run_scheduler_loop(
             while True:
                 summaries, issues = coordinator.collect()
                 if issues:
+                    # 单文件入口会在报错后退出，先让已经派发的活动运行完成本轮处理。
+                    coordinator.collect(wait=True)
                     raise RuntimeError(issues[0].message)
                 if max_loops is not None:
                     all_summaries.extend(summaries)

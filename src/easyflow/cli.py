@@ -396,7 +396,8 @@ def scheduler(
                 file_path=file,
                 dags_folder=dags_folder,
                 dag_id=dag_id,
-                require_sources=bool(file or dag_id),
+                # 目录完整扫描即使找不到指定 ID，也要先核对其遗留运行。
+                require_sources=bool(file),
             )
             _print_dag_parse_issues(parse_issues)
             if parse_issues and not sources:

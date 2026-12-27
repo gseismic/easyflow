@@ -49,7 +49,8 @@ def test_bad_calendar_rejects_only_impossible_schedule(tmp_path):
     assert "找不到运行时间" in result.issues[0].message
 
 
-def test_date_failure_still_dispatches_manual_runs(tmp_path, monkeypatch):
+@pytest.mark.parametrize("once", [False, True])
+def test_date_failure_still_dispatches_manual_runs(tmp_path, monkeypatch, once):
     path = tmp_path / "demo.py"
     path.write_text(
         "from easyflow.sdk import DAG\nfrom easyflow.operators import EmptyOperator\n"
@@ -65,11 +66,19 @@ def test_date_failure_still_dispatches_manual_runs(tmp_path, monkeypatch):
         raise ValueError("模拟日历计算失败")
 
     monkeypatch.setattr(scheduler, "iter_scheduler_intervals", fail)
-    summaries, issues = scheduler.run_scheduler_once_for_sources(
-        sources=[DagSource("demo", path, dag)], store=store, log_root=tmp_path / "logs"
-    )
-    assert [(s.run_id, s.state) for s in summaries] == [(run, "success")]
-    assert [i.message for i in issues] == ["模拟日历计算失败"]
+    if once:
+        summaries, issues = scheduler.run_scheduler_once_for_sources(
+            sources=[DagSource("demo", path, dag)], store=store, log_root=tmp_path / "logs"
+        )
+        assert [(s.run_id, s.state) for s in summaries] == [(run, "success")]
+        assert [i.message for i in issues] == ["模拟日历计算失败"]
+    else:
+        with pytest.raises(RuntimeError, match="模拟日历计算失败"):
+            scheduler.run_scheduler_loop(
+                dag_id="demo", file_path=path, store=store, log_root=tmp_path / "logs",
+                max_loops=2, interval_seconds=0,
+            )
+    assert store.get_dag_run("demo", run).state == "success"
 
 
 def test_worker_captures_preconfigured_logging(tmp_path):

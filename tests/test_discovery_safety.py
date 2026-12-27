@@ -111,3 +111,28 @@ def test_upgrade_v4_adds_worker_slots_and_uses_active_run_index(tmp_path):
             "WHERE r.state IN ('queued','running') AND d.file_path IS NOT NULL"
         ).fetchall()
         assert any("ix_dag_run_active" in step[-1] for step in plan), plan
+
+
+def test_filtered_directory_scan_reconciles_only_requested_id(tmp_path):
+    from datetime import UTC, datetime
+
+    from easyflow._internal.dag_parser import load_dag_snapshot
+    from easyflow._internal.persistent_runner import PersistentDagRunner
+
+    path = tmp_path / "multi.py"
+    path.write_text("from easyflow.sdk import DAG\na = DAG('old')\nb = DAG('other')\n")
+    store = SQLiteStateStore(str(tmp_path / "db"))
+    store.configure_parallelism(1)
+    runner = PersistentDagRunner(store, log_root=tmp_path / "logs")
+    for name in ("old", "other"):
+        runner.create_manual_run(
+            load_dag_snapshot(path, name), file_path=path, run_id="run", logical_date=datetime.now(UTC)
+        )
+    path.write_text("# 两个定义均已移除\n")
+    assert main([
+        "scheduler", "--once", "--dags-folder", str(tmp_path), "--dag-id", "old",
+        "--database-url", store.database_url, "--parallelism", "8",
+    ]) == 1
+    assert store.get_dag_run("old", "run").state == "failed"
+    assert store.get_dag_run("other", "run").state == "queued"
+    assert store.configure_parallelism(9) == 1
