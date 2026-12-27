@@ -20,3 +20,7 @@
 ## 2026-12-28 06:01 Asia/Shanghai 复审补充
 
 Codex（GPT-6 系列，精确模型 ID 未提供）在 WORKTREE（基准 501db6ea1b702067fb8f1275675ea4fd1c34bc3b，涉及 src/easyflow/cli.py、src/easyflow/_internal/ 下的 scheduler.py、persistent_runner.py、state_store.py 和 local_executor.py）用临时库复现了 DAG 自身 max_active_runs 超过有符号 64 位范围时，回补批次和并发配置已提交而创建运行失败。将第 2 步的存储范围验证扩展到持久化 DAG 的该字段及回补上限，验证无残留批次、原配置不变和同文件其他 DAG 可用。
+
+## 2026-12-28 06:06 Asia/Shanghai 复审补充
+
+Codex（GPT-6 系列，精确模型 ID 未提供）在 aaacf5328c7d95a3ba0661e71a26106cc97d7609 复现了 R1 与 R2 的组合场景。文件中只有日历错误定义时，修改本地配置使其增加另一个重名定义，异步结果仍可派发该 ID。补充验证失败文件的缓存失效测试，保留可核验的文件快照，同时继续禁止用有错误的结果终止运行。

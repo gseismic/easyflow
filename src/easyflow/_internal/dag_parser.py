@@ -578,10 +578,14 @@ def _sources_from_module(
             issues.append(DagParseIssue(path, dag.dag_id, str(exc)))
             continue
         sources.append(DagSource(dag_id=dag.dag_id, file_path=path, dag=dag))
-    # 单个定义的错误需要保留其 ID。只有干净的文件才能作为判定缺失的依据。
-    file_snapshot = None if issues else _source_snapshot(
-        module, finder, file_dependencies | finder.dependencies
-    )
+    # 即使所有定义均未通过校验，依赖变化也可能产生新的同名定义。
+    try:
+        file_snapshot = _source_snapshot(module, finder, file_dependencies | finder.dependencies)
+    except DagSourceChanged as exc:
+        # 不一致的导入不能生成快照，保留逐个定义报告的 ID 和错误。
+        file_snapshot = None
+        if not issues:
+            issues.append(DagParseIssue(path, None, str(exc)))
     return sources, issues, file_snapshot
 
 
@@ -589,24 +593,27 @@ def _remove_duplicate_dag_ids(
     sources: list[DagSource],
     prior_issues: list[DagParseIssue],
 ) -> tuple[list[DagSource], list[DagParseIssue]]:
-    conflicts: dict[str, set[str]] = {}
+    # 有效定义和带 ID 的解析错误共同覆盖全部声明。同文件的不同对象也分别计数。
+    declarations: dict[str, list[Path]] = {}
+    reported = set()
     for issue in prior_issues:
-        # 每条带 ID 的错误都对应已声明的定义，校验或序列化失败也不能让同名定义获选。
         if issue.dag_id is not None:
-            conflicts.setdefault(issue.dag_id, set()).add(issue.file_path.as_posix())
-    by_dag_id: dict[str, list[DagSource]] = {}
+            declarations.setdefault(issue.dag_id, []).append(issue.file_path)
+            if issue.duplicate:
+                reported.add((issue.dag_id, issue.file_path))
     for source in sources:
-        by_dag_id.setdefault(source.dag_id, []).append(source)
+        declarations.setdefault(source.dag_id, []).append(source.file_path)
 
-    unique_sources: list[DagSource] = []
+    unique_sources = [s for s in sources if len(declarations[s.dag_id]) == 1]
     issues: list[DagParseIssue] = []
-    for dag_id, group in by_dag_id.items():
-        if len(group) == 1 and dag_id not in conflicts:
-            unique_sources.append(group[0])
+    for dag_id, candidates in declarations.items():
+        if len(candidates) == 1:
             continue
-        paths = {source.file_path for source in group}
-        files = ", ".join(sorted({path.as_posix() for path in paths} | conflicts.get(dag_id, set())))
-        for path in sorted(paths):
+        paths = sorted(set(candidates))
+        files = ", ".join(path.as_posix() for path in paths)
+        for path in paths:
+            if (dag_id, path) in reported:
+                continue
             issues.append(
                 DagParseIssue(
                     path,

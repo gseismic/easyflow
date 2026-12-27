@@ -153,7 +153,9 @@ def test_invalid_calendar_still_reserves_declared_id(tmp_path):
     with closing(AsyncDagDiscovery(tmp_path)) as discovery:
         for result in (discover_dag_sources(tmp_path), complete_scan(discovery)):
             assert [s.dag_id for s in result.sources] == ["healthy"]
-            assert {i.dag_id for i in result.issues if i.duplicate} == {"same", "cross"}
+            assert sorted((i.dag_id, i.file_path.name) for i in result.issues if i.duplicate) == [
+                ("cross", "a.py"), ("cross", "b.py"), ("same", "a.py"),
+            ]
             assert {i.dag_id for i in result.issues if "找不到运行时间" in i.message} == {"same", "cross"}
         assert not discovery.scan(dag_id="cross").sources
     assert not discover_dag_sources(tmp_path, dag_id="cross").sources
@@ -198,6 +200,25 @@ def test_empty_snapshot_rechecks_dependencies_before_failing_run(tmp_path, monke
     config.write_text("enabled = 0")
     assert main(args) == 0
     assert store.get_dag_run("dynamic", run).state == "failed"
+
+
+def test_invalid_only_snapshot_detects_new_conflict_on_config_change(tmp_path):
+    config = tmp_path / "settings.py"
+    config.write_text("enabled = 0")
+    (tmp_path / "dynamic.py").write_text(
+        "from settings import enabled\nfrom easyflow.sdk import DAG\n"
+        "bad = DAG('bad', schedule='0 0 31 2 *')\n"
+        "if enabled:\n    a = DAG('shared')\n"
+    )
+    (tmp_path / "scheduled.py").write_text(
+        "from easyflow.sdk import DAG\nb = DAG('shared', schedule='@once')"
+    )
+    with closing(AsyncDagDiscovery(tmp_path)) as discovery:
+        assert [s.dag_id for s in complete_scan(discovery).sources] == ["shared"]
+        config.write_text("enabled = 1")
+        for result in (complete_scan(discovery), discover_dag_sources(tmp_path)):
+            assert not result.sources
+            assert {i.dag_id for i in result.issues if i.duplicate} == {"shared"}
 
 
 def test_locked_runs_skip_reparse_and_unlocked_runs_share_it(tmp_path, monkeypatch):
