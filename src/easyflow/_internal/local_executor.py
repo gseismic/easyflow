@@ -18,6 +18,7 @@ from easyflow._internal.dag_parser import (
     DagNotFound,
     DagSourceChanged,
     definition_hash_for_dag,
+    missing_source_check,
     open_dag_from_file,
 )
 from easyflow._internal.persistent_runner import (
@@ -44,6 +45,7 @@ class _WorkerOutcome(IntEnum):
     STARTUP_TIMEOUT = 3
     CAPACITY_LOST = 4
     DEFINITION_CHANGED = 5
+    DEFINITION_MISSING = 6
 
 
 class _WorkerReadiness(IntEnum):
@@ -140,7 +142,7 @@ class LocalExecutor:
         self.should_continue = should_continue or (lambda: True)
         self.scheduler_fence = scheduler_fence
         self.wait_for_retry = wait_for_retry
-        self.definition_changed = False
+        self.definition_change: _WorkerOutcome | None = None
 
     def run(self) -> dict[str, TaskInstanceState | None]:
         active: dict[str, _Worker] = {}
@@ -183,15 +185,19 @@ class LocalExecutor:
                     active.pop(task_id)
                     self.store.release_worker_slot(worker.token)
             task_states = self.store.list_task_states(self.dag.dag_id, self.run_id)
-            if self.definition_changed:
+            if self.definition_change is not None:
                 if active:
                     time.sleep(0.05)
                     continue
                 if record is not None:
+                    # 其他 Worker 退出前定义可能已经恢复，不能只凭子进程的缺失信号终止运行。
+                    missing = self.definition_change == _WorkerOutcome.DEFINITION_MISSING
                     self.store.fail_dag_run_definition_changed(
                         dag_id=self.dag.dag_id, run_id=self.run_id,
-                        expected_hash=record.definition_hash, actual_hash="<changed>",
+                        expected_hash=record.definition_hash,
+                        actual_hash="<missing>" if missing else "<changed>",
                         scheduler_fence=self.scheduler_fence,
+                        missing_source=missing_source_check(self.file_path) if missing else None,
                     )
                 return task_states
             if not active and all(
@@ -358,8 +364,10 @@ class LocalExecutor:
             self.store.release_worker_slot(worker.token)
             if worker.outcome.value == _WorkerOutcome.LEASE_LOST:
                 raise SchedulerLeaseLost("scheduler lease 已丢失，停止调度。")
-            if worker.outcome.value == _WorkerOutcome.DEFINITION_CHANGED:
-                self.definition_changed = True
+            if worker.outcome.value in {
+                _WorkerOutcome.DEFINITION_CHANGED, _WorkerOutcome.DEFINITION_MISSING,
+            }:
+                self.definition_change = _WorkerOutcome(worker.outcome.value)
                 continue
             if worker.outcome.value in {_WorkerOutcome.DAG_PAUSED, _WorkerOutcome.CAPACITY_LOST}:
                 continue
@@ -448,14 +456,14 @@ def run_local_task_worker(
         try:
             dag = scope.enter_context(open_dag_from_file(file_path, dag_id))
         except DagNotFound:
-            outcome.value = _WorkerOutcome.DEFINITION_CHANGED
+            outcome.value = _WorkerOutcome.DEFINITION_MISSING
             return
         except ValueError:
             # 加载器也会包装源码读取错误。仅在确认 DAG 文件消失时按定义变更处理。
             try:
                 Path(file_path).stat()
             except FileNotFoundError:
-                outcome.value = _WorkerOutcome.DEFINITION_CHANGED
+                outcome.value = _WorkerOutcome.DEFINITION_MISSING
                 return
             raise
         actual_hash = definition_hash_for_dag(dag, file_path)

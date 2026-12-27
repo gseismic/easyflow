@@ -235,7 +235,7 @@ def load_dag_snapshot(file_path: str | Path, dag_id: str) -> DAG:
 
 
 def inspect_remaining_definitions(path: Path) -> Callable[[str], bool]:
-    """仅供完整扫描后复核缺失 ID，返回可在事务内快速复查的判断。"""
+    """在写事务外复核缺失 ID，返回可在事务内快速复查的判断。"""
     try:
         before = path.stat()
     except FileNotFoundError:
@@ -248,24 +248,29 @@ def inspect_remaining_definitions(path: Path) -> Callable[[str], bool]:
 
         return still_missing
     if path.resolve() != path or path.suffix != ".py":
-        return lambda _: False
+        raise DagSourceChanged("无法确认原 DAG 文件路径，请重新扫描。")
     result = inspect_dags_from_file(path)
+    if result.issues or result.file_snapshot is None:
+        raise DagSourceChanged("当前 DAG 无法稳定加载，请重新扫描。")
     remaining = {source.dag_id for source in result.sources}
 
     def confirmed_missing(dag_id: str) -> bool:
         current = path.stat()
         return (
-            not result.issues
-            and dag_id not in remaining
+            dag_id not in remaining
             and current.st_ino == before.st_ino
             and current.st_ctime_ns == before.st_ctime_ns
             and current.st_mtime_ns == before.st_mtime_ns
             and current.st_size == before.st_size
-            and result.file_snapshot is not None
             and _snapshot_is_current(result.file_snapshot, path)
         )
 
     return confirmed_missing
+
+
+def missing_source_check(file_path: str | Path) -> tuple[Path, Callable[[str], bool]]:
+    path = Path(file_path).absolute()
+    return path, inspect_remaining_definitions(path)
 
 
 def refresh_dag_source(source: DagSource) -> DagSource:

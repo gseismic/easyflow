@@ -6,7 +6,7 @@ from threading import Barrier, Event
 
 import pytest
 
-from easyflow._internal.dag_parser import load_dag_from_file
+from easyflow._internal.dag_parser import DagSourceChanged, load_dag_from_file
 from easyflow._internal.persistent_runner import PersistentDagRunner
 from easyflow._internal.state_store import SQLiteStateStore, TaskCapacityFull
 from easyflow.operators import EmptyOperator
@@ -137,3 +137,59 @@ def test_failed_worker_start_releases_reservation(tmp_path, monkeypatch):
     monkeypatch.setattr(multiprocessing.get_context("spawn").Process, "start", fail)
     assert runner.run_existing(dag, run_id=run, file_path=path, executor="local").state == "failed"
     assert store.start_task_try("one", "run", "work") == 1
+
+
+@pytest.mark.parametrize("before_worker", [True, False])
+def test_definition_restored_before_missing_audit(tmp_path, monkeypatch, before_worker):
+    store = SQLiteStateStore(str(tmp_path / "db"))
+    runner = PersistentDagRunner(store, log_root=tmp_path / "logs")
+    path = tmp_path / "demo.py"
+    config = tmp_path / "settings.py"
+    config.write_text("enabled = 1")
+    path.write_text(
+        "from settings import enabled\nfrom easyflow.sdk import DAG\n"
+        "from easyflow.operators import EmptyOperator\n"
+        "if enabled:\n    with DAG('demo') as dag:\n        EmptyOperator(task_id='work')"
+    )
+    dag = load_dag_from_file(path, "demo")
+    run = runner.create_manual_run(dag, file_path=path, logical_date=0)
+    reserve = store.reserve_worker_slot
+    fail = store.fail_dag_run_definition_changed
+
+    def disable_after_reservation(*args, **kwargs):
+        reserved = reserve(*args, **kwargs)
+        config.write_text("enabled = 0")
+        return reserved
+
+    def restore_before_write(**kwargs):
+        config.write_text("enabled = 1")
+        return fail(**kwargs)
+
+    with monkeypatch.context() as context:
+        if before_worker:
+            config.write_text("enabled = 0")
+        else:
+            context.setattr(store, "reserve_worker_slot", disable_after_reservation)
+        context.setattr(store, "fail_dag_run_definition_changed", restore_before_write)
+        result = runner.run_existing(dag, run_id=run, file_path=path, executor="local")
+    assert result.state in {"queued", "running"}
+    assert store.task_try_number("demo", run, "work") == 0
+    assert not store.list_audit_actions()
+    assert runner.run_existing(dag, run_id=run, file_path=path, executor="local").state == "success"
+
+
+def test_inconclusive_removal_does_not_loop_or_fail_run(tmp_path):
+    store = SQLiteStateStore(str(tmp_path / "db"))
+    path = tmp_path / "demo.py"
+    path.write_text("from easyflow.sdk import DAG\na = DAG('demo')")
+    dag = load_dag_from_file(path, "demo")
+    runner = PersistentDagRunner(store, log_root=tmp_path / "logs")
+    run = runner.create_manual_run(dag, file_path=path, logical_date=0)
+    path.write_text(
+        "from easyflow.sdk import DAG\na = DAG('renamed')\n"
+        "bad = DAG('bad', schedule='0 0 31 2 *')"
+    )
+    with pytest.raises(DagSourceChanged):
+        runner.run_existing(dag, run_id=run, file_path=path)
+    assert store.get_dag_run("demo", run).state == "queued"
+    assert not store.list_audit_actions()

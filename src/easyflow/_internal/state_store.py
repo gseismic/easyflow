@@ -1633,7 +1633,10 @@ class SQLiteStateStore:
         self, root: Path, present: set[str], scheduler_fence: SchedulerFence,
         dag_id: str | None = None,
     ) -> None:
-        from easyflow._internal.dag_parser import inspect_remaining_definitions
+        from easyflow._internal.dag_parser import (
+            DagSourceChanged,
+            inspect_remaining_definitions,
+        )
 
         root = root.resolve()
         with self._connect() as connection:
@@ -1642,7 +1645,7 @@ class SQLiteStateStore:
                 "JOIN dag_definition d ON r.dag_id=d.dag_id "
                 "WHERE r.state IN ('queued','running') AND d.file_path IS NOT NULL"
             ).fetchall()
-        checks: dict[Path, Callable[[str], bool]] = {}
+        checks: dict[Path, Callable[[str], bool] | None] = {}
         for name, run_id, digest, file_path in rows:
             if name in present or (dag_id is not None and name != dag_id):
                 continue
@@ -1657,12 +1660,15 @@ class SQLiteStateStore:
                 if path not in checks:
                     try:
                         checks[path] = inspect_remaining_definitions(path)
-                    except (OSError, RuntimeError):
-                        continue
+                    except (OSError, RuntimeError, DagSourceChanged):
+                        checks[path] = None
+                check = checks[path]
+                if check is None:
+                    continue
                 self.fail_dag_run_definition_changed(
                     dag_id=name, run_id=run_id, expected_hash=digest,
                     actual_hash="<missing>", scheduler_fence=scheduler_fence,
-                    missing_source=(path, checks[path]),
+                    missing_source=(path, check),
                 )
 
     def fail_dag_run_definition_changed(

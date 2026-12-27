@@ -22,6 +22,7 @@ from easyflow._internal.dag_parser import (
     dag_source_is_current,
     definition_hash_for_dag,
     load_dag_snapshot,
+    missing_source_check,
 )
 from easyflow._internal.schedules import DataInterval
 from easyflow._internal.state_store import (
@@ -330,6 +331,9 @@ class PersistentDagRunner:
                         current_hash
                         if current_hash != record.definition_hash
                         else loaded_hash
+                    ),
+                    missing_source=(
+                        missing_source_check(file_path) if current_hash == "<missing>" else None
                     ),
                 )
                 return PersistentRunResult(
