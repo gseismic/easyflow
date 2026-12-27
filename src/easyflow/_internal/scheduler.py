@@ -28,6 +28,7 @@ from easyflow._internal.persistent_runner import (
 )
 from easyflow._internal.schedules import (
     MAX_CATCHUP_PER_SCAN,
+    DataInterval,
     backfill_intervals,
     backfill_logical_date_ranges,
     iter_backfill_intervals,
@@ -270,7 +271,9 @@ def _run_sources_with_lease(
         for future in as_completed(futures):
             source = futures[future]
             try:
-                summaries.extend(future.result())
+                completed, schedule_issues = future.result()
+                summaries.extend(completed)
+                issues.extend(schedule_issues)
             except SchedulerLeaseLost:
                 raise
             except Exception as exc:  # noqa: BLE001 - 单个 DAG 调度失败不阻断其他 DAG。
@@ -335,7 +338,7 @@ class SchedulerCoordinator:
             raise SchedulerLeaseLost("scheduler lease 已丢失，停止调度。")
         for source in sources:
             try:
-                run_ids, _ = _scan_scheduled_runs(source, self.runner, now)
+                run_ids, _ = _scan_scheduled_runs(source, self.runner, now, self.issues)
             except SchedulerLeaseLost:
                 raise
             except Exception as exc:  # noqa: BLE001 - 继续扫描其余 DAG。
@@ -386,7 +389,8 @@ class SchedulerCoordinator:
 
 
 def _scan_scheduled_runs(
-    source: DagSource, runner: PersistentDagRunner, now: datetime
+    source: DagSource, runner: PersistentDagRunner, now: datetime,
+    issues: list[SchedulerIssue] | None = None,
 ) -> tuple[list[str], bool]:
     dag = source.dag
     store = runner.store
@@ -397,13 +401,21 @@ def _scan_scheduled_runs(
     available = limit - store.count_active_dag_runs(dag_id=dag.dag_id, include_backfill=False) if run_ids else limit
     if available <= 0:
         return run_ids, False
-    intervals = iter_scheduler_intervals(
-        dag, now, last_automated_date=store.latest_automated_logical_date(dag.dag_id),
-    )
+    last_date = store.latest_automated_logical_date(dag.dag_id)
+
+    def intervals() -> Iterator[DataInterval]:
+        try:
+            yield from iter_scheduler_intervals(dag, now, last_automated_date=last_date)
+        except (ValueError, OverflowError) as exc:
+            # 只隔离日历计算失败，仍派发已有运行和本轮已经入库的区间。
+            if issues is None:
+                raise
+            issues.append(SchedulerIssue(source.dag_id, source.file_path, str(exc)))
+
     backfilled = None
     last_skipped = None
     scanned = 0
-    for interval in intervals:
+    for interval in intervals():
         scanned += 1
         if backfilled is None:
             backfilled = store.backfilled_logical_dates(dag.dag_id, interval.logical_date, now, limit=MAX_CATCHUP_PER_SCAN)
@@ -443,12 +455,13 @@ def _run_scheduler_source_once(
     now: datetime,
     executor: str,
     parallelism: int,
-) -> list[ScheduledRunSummary]:
+) -> tuple[list[ScheduledRunSummary], list[SchedulerIssue]]:
     source = refresh_dag_source(source)
     dag = source.dag
     summaries: list[ScheduledRunSummary] = []
+    issues: list[SchedulerIssue] = []
     while runner.should_continue():
-        run_ids, more_intervals = _scan_scheduled_runs(source, runner, now)
+        run_ids, more_intervals = _scan_scheduled_runs(source, runner, now, issues)
         if not run_ids:
             if more_intervals:
                 continue
@@ -473,12 +486,12 @@ def _run_scheduler_source_once(
             )
             for result in results
         )
-        if any(
+        if issues or any(
             result.state in {DagRunState.QUEUED, DagRunState.RUNNING}
             for result in results
         ):
             break
-    return summaries
+    return summaries, issues
 
 
 def run_scheduler_loop(
@@ -541,8 +554,11 @@ def create_backfill(
     log_root: str | Path = "./.easyflow/logs",
     executor: str = "sequential",
     parallelism: int = 1,
+    override_parallelism: bool = False,
 ) -> BackfillSummary:
     validate_executor(executor)
+    if parallelism < 1:
+        raise ValueError("parallelism 必须大于 0。")
     if reprocessing_behavior not in {"none", "failed", "completed"}:
         raise ValueError("reprocessing-behavior 必须是 none、failed 或 completed。")
     dag = load_dag_snapshot(file_path, dag_id)
@@ -568,6 +584,7 @@ def create_backfill(
         reprocessing_behavior=reprocessing_behavior,
         max_active_runs=max_active_runs,
     )
+    parallelism = store.configure_parallelism(parallelism, override=override_parallelism)
     stopped = threading.Event()
     runner = PersistentDagRunner(store, log_root=log_root, should_continue=lambda: not stopped.is_set())
     summaries: list[ScheduledRunSummary] = []

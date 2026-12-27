@@ -17,6 +17,7 @@ from easyflow.sdk._compat import (
     OPERATOR_DEFAULT_ARG_KEYS,
     OPERATOR_UNSUPPORTED_KWARGS,
     reject_kwargs,
+    validate_task_id,
 )
 from easyflow.sdk.exceptions import (
     DagCycleError,
@@ -151,6 +152,7 @@ class DAG:
             registry.append(self)
 
     def add_task(self, task: Any) -> None:
+        validate_task_id(task.task_id)
         if task.task_id in self.task_dict:
             if self.task_dict[task.task_id] is task:
                 return
@@ -215,6 +217,7 @@ class DAG:
         return [self.task_dict[task_id] for task_id in ordered_ids]
 
     def next_task_id(self, base_task_id: str) -> str:
+        validate_task_id(base_task_id)
         if base_task_id not in self.task_dict:
             return base_task_id
         index = 1
@@ -261,11 +264,16 @@ def dag(
             for callback in (func, type(func).__call__)
         ):
             raise DagDefinitionError("@dag 仅支持同步工厂。")
+        if any(inspect.isgeneratorfunction(callback) for callback in (func, type(func).__call__)):
+            raise DagDefinitionError("@dag 不支持生成器工厂。")
 
         def factory(*args: Any, **kwargs: Any) -> DAG:
             built = DAG(dag_id or func.__name__, **dag_kwargs)
             with built:
                 result = func(*args, **kwargs)
+                if inspect.isgenerator(result):
+                    result.close()
+                    raise DagDefinitionError("@dag 工厂不能返回生成器。")
                 if inspect.isawaitable(result) or inspect.isasyncgen(result):
                     if inspect.iscoroutine(result):
                         result.close()

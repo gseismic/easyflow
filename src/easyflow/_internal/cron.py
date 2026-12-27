@@ -16,6 +16,11 @@ def validate_cron(expression: str) -> None:
         )
     if not croniter.is_valid(expression):
         raise ValueError(f"cron schedule {expression!r} 不是有效 cron 表达式。")
+    # is_valid 只验证语法。固定日历起点，沿用实际调度的搜索范围和 day_or 规则。
+    try:
+        croniter(expression, datetime(2000, 1, 1), day_or=True).get_next(datetime)
+    except (CroniterError, OverflowError) as exc:
+        raise ValueError(f"cron schedule {expression!r} 找不到运行时间。") from exc
 
 
 def cron_next_after(expression: str, value: datetime) -> datetime:

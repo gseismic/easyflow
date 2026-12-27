@@ -7,7 +7,11 @@ from functools import wraps
 from itertools import pairwise
 from typing import Any, ClassVar
 
-from easyflow.sdk._compat import OPERATOR_UNSUPPORTED_KWARGS, reject_kwargs
+from easyflow.sdk._compat import (
+    OPERATOR_UNSUPPORTED_KWARGS,
+    reject_kwargs,
+    validate_task_id,
+)
 from easyflow.sdk.states import TriggerRule
 
 
@@ -62,6 +66,7 @@ class BaseOperator:
         **kwargs: Any,
     ) -> None:
         reject_kwargs(type(self).__name__, kwargs, OPERATOR_UNSUPPORTED_KWARGS)
+        validate_task_id(task_id)
         self.task_id = task_id
         self.owner = owner
         self.retries = retries

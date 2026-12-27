@@ -23,6 +23,11 @@ class PythonOperator(BaseOperator):
             for callback in (python_callable, type(python_callable).__call__)
         ):
             raise TypeError("PythonOperator 仅支持同步可调用对象。")
+        if any(
+            inspect.isgeneratorfunction(callback)
+            for callback in (python_callable, type(python_callable).__call__)
+        ):
+            raise TypeError("PythonOperator 不支持生成器函数。")
         super().__init__(**kwargs)
         self.python_callable = python_callable
         self.op_args = list(op_args or [])
@@ -35,6 +40,9 @@ class PythonOperator(BaseOperator):
         result = call_with_context(
             self.python_callable, self.op_args, self.op_kwargs, context
         )
+        if inspect.isgenerator(result):
+            result.close()
+            raise TypeError("PythonOperator 的可调用对象不能返回生成器。")
         if inspect.isawaitable(result) or inspect.isasyncgen(result):
             if inspect.iscoroutine(result):
                 result.close()

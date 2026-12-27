@@ -4,11 +4,12 @@ import copy
 import hashlib
 import io
 import json
+import logging
 import os
 import time
 import traceback
-from collections.abc import Callable
-from contextlib import redirect_stderr, redirect_stdout
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
@@ -701,8 +702,7 @@ class PersistentDagRunner:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with (
             log_path.open("a", encoding="utf-8") as log_file,
-            redirect_stdout(_Tee(sys_stdout=True, file=log_file)),
-            redirect_stderr(_Tee(sys_stdout=False, file=log_file)),
+            _capture_task_output(log_file),
             set_current_context(context),
         ):
             return execution_task.execute(context)
@@ -726,6 +726,38 @@ def _log_component(kind: str, value: str) -> str:
     if len(encoded) <= 200:
         return f"{kind}_{encoded}"
     return f"{kind}-hash-{hashlib.sha256(raw).hexdigest()}"
+
+
+def _stream_handlers() -> Iterator[logging.StreamHandler]:
+    loggers = [logging.getLogger(), *logging.Logger.manager.loggerDict.copy().values()]
+    for logger in loggers:
+        if isinstance(logger, logging.Logger):
+            for handler in logger.handlers:
+                if isinstance(handler, logging.StreamHandler) and not isinstance(handler, logging.FileHandler):
+                    yield handler
+
+
+@contextmanager
+def _capture_task_output(log_file: io.TextIOBase) -> Iterator[None]:
+    stdout = _Tee(sys_stdout=True, file=log_file)
+    stderr = _Tee(sys_stdout=False, file=log_file)
+    existing = list(_stream_handlers())
+    try:
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            # basicConfig 可能在导入时已绑定原来的控制台，保留其级别、过滤器和格式。
+            for handler in existing:
+                if handler.stream is stderr.stream:
+                    handler.setStream(stderr)
+                elif handler.stream is stdout.stream:
+                    handler.setStream(stdout)
+            yield
+    finally:
+        # 任务内新增或移除的处理器也不能继续引用即将关闭的日志。
+        for handler in [*existing, *_stream_handlers()]:
+            if handler.stream is stderr:
+                handler.setStream(stderr.stream)
+            elif handler.stream is stdout:
+                handler.setStream(stdout.stream)
 
 
 class _Tee(io.TextIOBase):

@@ -278,9 +278,10 @@ def _build_context(
     run_conf: dict[str, Any],
     xcom_store: InMemoryXComStore,
 ) -> dict[str, Any]:
-    params = dict(dag.params)
-    params.update(task.params)
-    params.update(run_conf)
+    # 每次尝试独立，任务修改 params 或 dag_run.conf 不会污染重试或下次运行。
+    task.params = copy.deepcopy(task.params)
+    params = copy.deepcopy({**dag.params, **task.params, **run_conf})
+    run_conf = copy.deepcopy(run_conf)
     task_instance = TaskInstanceContext(dag.dag_id, task.task_id, run_id, xcom_store)
     return {
         "dag": dag,

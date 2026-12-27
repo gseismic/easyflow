@@ -322,3 +322,80 @@ def test_quant_data_task_uses_data_interval_and_idempotent_partition(tmp_path) -
     assert payload["start"] == "2026-07-06T00:00:00+00:00"
     assert payload["end"] == "2026-07-06T00:00:00+00:00"
     assert first.task_results["fetch"]["path"] == second.task_results["fetch"]["path"]
+
+
+@pytest.mark.parametrize("value", [None, "", "  ", 1, 0, False, []])
+def test_invalid_task_id_rejected_before_binding(value):
+    with DAG("ids") as workflow:
+        with pytest.raises(DagDefinitionError, match="task_id"):
+            EmptyOperator(task_id=value)
+        with pytest.raises(DagDefinitionError, match="task_id"):
+            task(task_id=value)(lambda: 1)()
+    assert not workflow.tasks
+
+
+def test_generator_callables_and_return_values_are_not_success(tmp_path):
+    from easyflow.sdk.dag import collect_registered_dags
+
+    def generate():
+        raise AssertionError("不支持的生成器不应迭代")
+        yield 1
+
+    class Factory:
+        def __call__(self):
+            yield 2
+
+    with collect_registered_dags() as registered:
+        for callback in (generate, Factory()):
+            with pytest.raises(DagDefinitionError, match="生成器"):
+                dag(callback)
+        with pytest.raises(DagDefinitionError, match="生成器"):
+            dag(dag_id="wrapped")(lambda: generate())()
+        assert not registered
+
+    with DAG("generator_result") as workflow:
+        with pytest.raises(TypeError, match="生成器"):
+            task(do_xcom_push=False)(generate)()
+        with pytest.raises(TypeError, match="生成器"):
+            PythonOperator(task_id="generator", python_callable=Factory())
+        PythonOperator(task_id="work", python_callable=lambda: generate(), do_xcom_push=False)
+    result = workflow.test()
+    assert not result.success and "生成器" in str(result.task_results["work"])
+    store = SQLiteStateStore(str(tmp_path / "state.db"))
+    runner = PersistentDagRunner(store, log_root=tmp_path / "logs")
+    run = runner.create_manual_run(workflow, file_path=None, logical_date=datetime.now(UTC))
+    assert runner.run_existing(workflow, run_id=run).state == "failed"
+    assert "生成器" in runner._log_path(workflow.dag_id, run, "work", 1).read_text()
+
+
+def test_nested_params_and_conf_are_private_to_each_attempt():
+    attempts = []
+    conf = {"nested": {"list": [3]}}
+    with DAG("params", params={"days": [], "source": ["dag"], "nested": [1]}) as workflow:
+        @task(retries=1, params={"source": ["task"], "nested": [2]})
+        def mutate(params, dag_run, task):
+            assert params == {"days": [], "source": ["task"], "nested": {"list": [3]}}
+            assert dag_run.conf["nested"]["list"] == [3]
+            assert task.params["source"] == ["task"]
+            params["days"].append(2)
+            params["source"].append("changed")
+            params["nested"]["list"].append(4)
+            task.params["source"].clear()
+            dag_run.conf["nested"]["list"].clear()
+            attempts.append(1)
+            if len(attempts) % 2:
+                raise RuntimeError("重试")
+            return params["days"]
+
+        @task
+        def verify(params, dag_run):
+            assert params == {"days": [], "source": ["dag"], "nested": {"list": [3]}}
+            assert dag_run.conf == {"nested": {"list": [3]}}
+
+        mutate() >> verify()
+
+    for _ in range(2):
+        result = workflow.test(run_conf=conf)
+        assert result.success and result.task_results["mutate"] == [2]
+        assert result.try_numbers["mutate"] == 2
+    assert conf == {"nested": {"list": [3]}}

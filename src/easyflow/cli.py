@@ -61,12 +61,6 @@ app.add_typer(backfill_app, name="backfill")
 app.add_typer(users_app, name="users")
 
 
-def _configure_parallelism(store: SQLiteStateStore, requested: int | None) -> int:
-    return store.configure_parallelism(
-        1 if requested is None else requested, override=requested is not None
-    )
-
-
 def _error(message: str, code: int = 1) -> None:
     typer.echo(message, err=True)
     raise typer.Exit(code)
@@ -220,8 +214,9 @@ def dags_trigger(
         conf = json.loads(conf_json)
         if not isinstance(conf, dict):
             _error("--conf-json 必须是 JSON 对象。")
+        if parallelism is not None and parallelism < 1:
+            raise ValueError("parallelism 必须大于 0。")
         source = refresh_dag_source(source)
-        chosen_parallelism = _configure_parallelism(store, parallelism)
         runner = PersistentDagRunner(store, log_root=log_root)
         created = runner.create_manual_run(
             source.dag,
@@ -229,6 +224,9 @@ def dags_trigger(
             logical_date=_parse_logical_date(logical_date),
             run_id=run_id,
             conf=conf,
+        )
+        chosen_parallelism = store.configure_parallelism(
+            parallelism or 1, override=parallelism is not None
         )
         result = runner.run_existing(
             source.dag,
@@ -514,7 +512,6 @@ def backfill_create(
                 )
             typer.echo("预览基于当前状态，实际创建时会重新检查。")
             return
-        chosen_parallelism = _configure_parallelism(store, parallelism)
         summary = create_backfill(
             dag_id=dag_id,
             file_path=source.file_path,
@@ -526,7 +523,8 @@ def backfill_create(
             backfill_id=backfill_id,
             log_root=log_root,
             executor=executor,
-            parallelism=chosen_parallelism,
+            parallelism=parallelism if parallelism is not None else 1,
+            override_parallelism=parallelism is not None,
         )
     except ValueError as exc:
         _error(str(exc), 2)

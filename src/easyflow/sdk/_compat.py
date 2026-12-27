@@ -1,6 +1,12 @@
 from __future__ import annotations
 
-from easyflow.sdk.exceptions import UnsupportedFeatureError
+from easyflow.sdk.exceptions import DagDefinitionError, UnsupportedFeatureError
+
+
+def validate_task_id(task_id: str) -> None:
+    if not isinstance(task_id, str) or not task_id.strip():
+        raise DagDefinitionError("task_id 必须是非空字符串。")
+
 
 DAG_UNSUPPORTED_KWARGS = {
     "access_control",
