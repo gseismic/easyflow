@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { adjacentUptimeDay, minimumUptimeDay, dailyUptime, dayBounds, failureKey, failureRunHref, localDay, periodBounds, periodRange, readRecentHours, recentHoursKey, saveRecentHours, shiftDay, shiftPeriod, slotDescription, uptimeFailuresUrl, uptimeLogPreview, uptimeRunHref, uptimeSlotKey, uptimeTicks, uptimeUrl, validRecentHours } from "../src/uptime.js";
+import { adjacentUptimeDay, canSelectUptimeDay, uptimeDrilldownDay, minimumUptimeDay, dailyUptime, dayBounds, failureKey, failureRunHref, localDay, periodBounds, periodRange, readRecentHours, recentHoursKey, saveRecentHours, shiftDay, shiftPeriod, slotDescription, uptimeFailuresUrl, uptimeLogPreview, uptimeRunHref, uptimeSlotKey, uptimeTicks, uptimeUrl, validRecentHours } from "../src/uptime.js";
 
 test("最近小时查询不依赖日历或浏览器时间，排序并保留特殊 ID", () => {
   const url = new URL(uptimeUrl(["b", "a/中文?+", "b"], "", "recent", 72), "http://localhost");
@@ -286,4 +286,20 @@ test("运行时段拒绝越界微秒，日周月翻页不越过最早日期和�
     if (original === undefined) delete process.env.TZ;
     else process.env.TZ = original;
   }
+});
+
+test("完整首周可以展示边界外的格子，不能从格子进入范围外的日期或反向翻页", () => {
+  const firstWeek = periodBounds(minimumUptimeDay, "week");
+  const before = localDay(firstWeek.start);
+  assert.equal(before, "1684-07-31");
+  assert.equal(canSelectUptimeDay(before, "day"), false);
+  assert.equal(uptimeDrilldownDay({ start_at: firstWeek.start.getTime() * 1000, state: "idle" }), null);
+  const first = { start_at: dayBounds(minimumUptimeDay).start.getTime() * 1000, state: "idle" };
+  assert.equal(uptimeDrilldownDay(first), minimumUptimeDay);
+  assert.equal(uptimeDrilldownDay({ ...first, state: "future" }), null);
+  assert.equal(uptimeDrilldownDay({ start_at: "2026-12-29T00:00:00", state: "idle" }, "2026-12-28"), null);
+  assert.equal(adjacentUptimeDay(before, "day", -1), null);
+  assert.equal(adjacentUptimeDay(before, "day", 1), minimumUptimeDay);
+  assert.equal(adjacentUptimeDay("2026-12-29", "day", 1, "2026-12-28"), null);
+  assert.equal(adjacentUptimeDay("2026-12-29", "day", -1, "2026-12-28"), "2026-12-28");
 });

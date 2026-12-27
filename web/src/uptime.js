@@ -99,13 +99,23 @@ export function shiftPeriod(day, period, offset) {
   return localDay(bounds.start);
 }
 
+export function canSelectUptimeDay(day, period, today = localDay()) {
+  return day >= minimumUptimeDay && day <= today && Boolean(periodBounds(day, period));
+}
+
+export function uptimeDrilldownDay(slot, today = localDay()) {
+  if (!slot || slot.state === "future") return null;
+  const day = localDay(displayDate(slot.start_at));
+  return canSelectUptimeDay(day, "day", today) ? day : null;
+}
+
 export function adjacentUptimeDay(day, period, offset, today = localDay()) {
   const current = periodBounds(day, period);
   if (!current) return null;
   const shifted = shiftPeriod(day, period, offset);
   const target = shifted < minimumUptimeDay ? minimumUptimeDay : shifted > today ? today : shifted;
   const next = periodBounds(target, period);
-  if (!next || next.start.getTime() === current.start.getTime()) return null;
+  if (!next || (next.start - current.start) * offset <= 0) return null;
   return target;
 }
 

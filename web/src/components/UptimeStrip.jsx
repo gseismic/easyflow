@@ -1,7 +1,7 @@
 import { displayDate } from "../time";
 import { useEffect, useId, useRef, useState } from "react";
 import { workflowHref } from "../listRoute";
-import { createSlotDescriber, dailyUptime, localDay, uptimeRunHref, uptimeSlotKey, uptimeTicks } from "../uptime";
+import { createSlotDescriber, dailyUptime, localDay, uptimeDrilldownDay, uptimeRunHref, uptimeSlotKey, uptimeTicks } from "../uptime";
 import UptimeFailures from "./UptimeFailures";
 import HorizontalScroll from "./HorizontalScroll";
 
@@ -31,6 +31,8 @@ export default function UptimeStrip({ dagId, slots, error, period = "day", onOpe
   const failedCount = slots.filter((slot) => slot.failed_run_count > 0).length;
   const historyHref = workflowHref(dagId, "history");
   const daily = dailyUptime(period);
+  const today = localDay();
+  const selectedDay = daily ? uptimeDrilldownDay(selected, today) : null;
   const describe = createSlotDescriber(period);
   const closeSelection = () => {
     const index = slots.findIndex(slot => uptimeSlotKey(slot, period) === selection?.key);
@@ -61,7 +63,7 @@ export default function UptimeStrip({ dagId, slots, error, period = "day", onOpe
               const key = uptimeSlotKey(slot, period);
               const description = describe(slot);
               const isSelected = key === selection?.key;
-              const expandable = daily ? slot.state !== "future" && Boolean(renderDay) :
+              const expandable = daily ? Boolean(renderDay && uptimeDrilldownDay(slot, today)) :
                 slot.failed_run_count > 0 || (isSelected && Boolean(pinnedFailure));
               return <button key={key}
                 ref={(node) => { buttons.current[index] = node; }}
@@ -91,8 +93,8 @@ export default function UptimeStrip({ dagId, slots, error, period = "day", onOpe
         <span>{selected ? describe(selected) :
           activityCount || failedCount ? `${activityCount} ${daily ? "天" : "个时段"}有执行 · ${failedCount} ${daily ? "天" : "个时段"}发生错误 · 点选格子查看` :
             "所选时段暂无执行记录；工作流执行后会显示在这里。"}</span>
-        {daily && selected && selected.state !== "future" && onOpenDay && (
-          <button className="link-button" onClick={() => onOpenDay(localDay(displayDate(selected.start_at)))}>查看当天 →</button>
+        {selectedDay && onOpenDay && (
+          <button className="link-button" onClick={() => onOpenDay(selectedDay)}>查看当天 →</button>
         )}
         {selected?.sample_run_id ? (
           <a className="link-button" href={uptimeRunHref(dagId, selected)}>
@@ -100,7 +102,7 @@ export default function UptimeStrip({ dagId, slots, error, period = "day", onOpe
           </a>
         ) : <a className="link-button" href={historyHref}>查看运行历史 →</a>}
       </div>
-      {daily && selected && selected.state !== "future" && renderDay?.(localDay(displayDate(selected.start_at)), closeSelection, `${panelId}-day`)}
+      {selectedDay && renderDay?.(selectedDay, closeSelection, `${panelId}-day`)}
       {!daily && selected?.failed_run_count > 0 && <UptimeFailures key={selected.start_at}
         dagId={dagId} slot={selected} id={panelId} onClose={closeSelection} />}
     </div>

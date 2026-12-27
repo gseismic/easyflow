@@ -5,6 +5,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from types import MappingProxyType
 from typing import Any
 
 from jinja2 import Environment, StrictUndefined, TemplateError
@@ -267,6 +268,31 @@ def _data_interval(dag: DAG, logical_date: datetime) -> tuple[datetime, datetime
     return logical_date, logical_date
 
 
+def _copy_params(params: dict[str, Any]) -> dict[str, Any]:
+    # deepcopy 不能直接复制 mappingproxy。先登记只读视图，再复制内容，
+    # 让同一份参数中的共享引用和循环引用仍指向本次尝试的副本。
+    memo: dict[int, Any] = {}
+    proxies = []
+    seen: set[int] = set()
+    pending = [params]
+    while pending:
+        value = pending.pop()
+        if id(value) in seen:
+            continue
+        seen.add(id(value))
+        if isinstance(value, MappingProxyType):
+            target = {}
+            memo[id(value)] = MappingProxyType(target)
+            proxies.append((value, target))
+        if isinstance(value, Mapping):
+            pending.extend(value.values())
+        elif isinstance(value, (list, tuple)):
+            pending.extend(value)
+    for source, target in proxies:
+        target.update(copy.deepcopy(dict(source), memo))
+    return copy.deepcopy(params, memo)
+
+
 def _build_context(
     *,
     dag: DAG,
@@ -279,9 +305,9 @@ def _build_context(
     xcom_store: InMemoryXComStore,
 ) -> dict[str, Any]:
     # 每次尝试独立，任务修改 params 或 dag_run.conf 不会污染重试或下次运行。
-    task.params = copy.deepcopy(task.params)
-    params = copy.deepcopy({**dag.params, **task.params, **run_conf})
-    run_conf = copy.deepcopy(run_conf)
+    params = _copy_params({**dag.params, **task.params, **run_conf})
+    task.params = _copy_params(task.params)
+    run_conf = _copy_params(run_conf)
     task_instance = TaskInstanceContext(dag.dag_id, task.task_id, run_id, xcom_store)
     return {
         "dag": dag,

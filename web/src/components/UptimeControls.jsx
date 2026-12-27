@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from "react";
-import { adjacentUptimeDay, dailyUptime, localDay, minimumUptimeDay, periodBounds, periodRange, uptimePeriods, uptimeRangeLabel, uptimeStates, validRecentHours } from "../uptime";
+import { adjacentUptimeDay, canSelectUptimeDay, dailyUptime, localDay, minimumUptimeDay, periodBounds, periodRange, uptimePeriods, uptimeRangeLabel, uptimeStates, validRecentHours } from "../uptime";
 
 export default function UptimeControls({ day, onChange, period = "day", onPeriodChange, heading = false, hours = 24, onHoursChange, range, warning }) {
   const id = useId();
@@ -15,7 +15,7 @@ export default function UptimeControls({ day, onChange, period = "day", onPeriod
   const previousDay = adjacentUptimeDay(day, period, -1, today);
   const nextDay = adjacentUptimeDay(day, period, 1, today);
   const selectDay = value => {
-    const allowed = value >= minimumUptimeDay && value <= today && periodBounds(value, period);
+    const allowed = canSelectUptimeDay(value, period, today);
     setDateError(!allowed);
     if (allowed) onChange(value);
   };
@@ -56,7 +56,7 @@ export default function UptimeControls({ day, onChange, period = "day", onPeriod
       <details className="uptime-help">
         <summary>说明</summary>
         <p>红色保留曾发生的错误，重试成功后仍可回看；无执行不代表故障。</p>
-        {recent ? <p>最近 {hours} 小时随时间滚动，首尾格子按实际范围裁剪；选中格子的查看范围会固定，便于持续阅读日志。</p> : dailyUptime(period) && <p>点选某一天，在下方展开当天的半小时图；未来日期尚不能展开。</p>}
+        {recent ? <p>最近 {hours} 小时随时间滚动，首尾格子按实际范围裁剪；选中格子的查看范围会固定，便于持续阅读日志。</p> : dailyUptime(period) && <p>点选某一天，在下方展开当天的半小时图。仅可展开 {minimumUptimeDay} 至今天的日期。</p>}
       </details>
       </div>
       {recent && warning && <p className="uptime-storage-warning" role="status">{warning}</p>}

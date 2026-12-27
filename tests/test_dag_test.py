@@ -399,3 +399,41 @@ def test_nested_params_and_conf_are_private_to_each_attempt():
         assert result.success and result.task_results["mutate"] == [2]
         assert result.try_numbers["mutate"] == 2
     assert conf == {"nested": {"list": [3]}}
+
+
+def test_readonly_params_preserve_nested_isolation_and_aliases(tmp_path):
+    from types import MappingProxyType
+
+    items = []
+    options = MappingProxyType({"n": 3, "items": items})
+    attempts = []
+
+    with DAG("readonly", params={"options": options, "alias": [options]}) as workflow:
+        @task(retries=1, params={"nested": (options,)})
+        def read(params, task, dag_run):
+            current = params["options"]
+            assert current is params["alias"][0]
+            assert current["items"] == []
+            with pytest.raises(TypeError):
+                current["n"] = 4
+            current["items"].append(1)
+            assert task.params["nested"][0]["items"] == []
+            task.params["nested"][0]["items"].append(2)
+            if dag_run.conf:
+                assert dag_run.conf["options"]["items"] == []
+                dag_run.conf["options"]["items"].append(3)
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise RuntimeError("重试")
+            return current["n"]
+
+        read()
+
+    result = workflow.test(run_conf={"options": options})
+    assert result.success, result.task_results
+    assert result.task_results["read"] == 3 and result.try_numbers["read"] == 2
+    store = SQLiteStateStore(str(tmp_path / "db"))
+    runner = PersistentDagRunner(store, log_root=tmp_path / "logs")
+    run = runner.create_manual_run(workflow, file_path=None, logical_date=0)
+    assert runner.run_existing(workflow, run_id=run).state == "success"
+    assert items == []
