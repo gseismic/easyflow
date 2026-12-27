@@ -119,6 +119,7 @@ class PersistentDagRunner:
         logical_date: datetime | int,
         run_id: str | None = None,
         conf: dict[str, Any] | None = None,
+        parallelism: int | None = None,
     ) -> str:
         logical_date = utc_datetime(logical_date)
         run_id = run_id or f"manual__{timestamp_us(logical_date)}"
@@ -130,6 +131,7 @@ class PersistentDagRunner:
             run_type="manual",
             interval=DataInterval(logical_date, interval_start, interval_end),
             conf=conf or {},
+            parallelism=parallelism,
         )
 
     def create_scheduled_run(
@@ -184,6 +186,7 @@ class PersistentDagRunner:
         backfill_id: str | None = None,
         max_active_runs: int | None = None,
         reprocessing_behavior: str | None = None,
+        parallelism: int | None = None,
     ) -> str:
         loaded_source = getattr(dag, "_easyflow_source_sha256", None)
 
@@ -211,6 +214,7 @@ class PersistentDagRunner:
             scheduler_fence=self.scheduler_fence,
             reprocessing_behavior=reprocessing_behavior,
             check_definition=check_definition if file_path is not None else None,
+            parallelism=parallelism,
         )
 
     def run_existing(

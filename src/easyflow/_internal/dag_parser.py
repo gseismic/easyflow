@@ -21,7 +21,10 @@ from typing import Any
 
 from easyflow._internal.schedules import validate_schedule
 from easyflow._internal.source_imports import LocalSourceFinder, local_source_imports
-from easyflow._internal.state_store import task_retry_settings
+from easyflow._internal.state_store import (
+    task_retry_settings,
+    validate_concurrency_limit,
+)
 from easyflow._time import timestamp_us
 from easyflow.sdk.dag import DAG, collect_registered_dags
 from easyflow.sdk.operators.base import BaseOperator
@@ -566,6 +569,8 @@ def _sources_from_module(
         try:
             dag.validate()
             validate_schedule(dag.schedule)
+            if dag.max_active_runs is not None:
+                validate_concurrency_limit(dag.max_active_runs, "max_active_runs")
             dependencies = _local_dependencies(module, path, dag, finder)
             _source_snapshot(module, finder, dependencies).attach(dag)
             file_dependencies.update(dependencies)

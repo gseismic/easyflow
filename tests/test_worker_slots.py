@@ -61,8 +61,10 @@ def test_atomic_reservation_counts_each_process_once_until_reaped(tmp_path):
     assert store.start_task_try("three", "run", "work", worker_token="replacement") == 1
 
 
-@pytest.mark.parametrize("executor", ["local", "sequential"])
-def test_wait_for_capacity_precedes_worker_and_source_check(tmp_path, monkeypatch, executor):
+@pytest.mark.parametrize(("executor", "change"), [
+    ("local", "edit"), ("sequential", "edit"), ("local", "rename"), ("local", "delete"),
+])
+def test_wait_for_capacity_precedes_worker_and_source_check(tmp_path, monkeypatch, executor, change):
     store, runner = create_runs(tmp_path)
     store.start_task_try("one", "run", "work")
     path = tmp_path / "demo.py"
@@ -101,7 +103,12 @@ def test_wait_for_capacity_precedes_worker_and_source_check(tmp_path, monkeypatc
             assert waited.wait(5)
             assert store.get_task_state("demo", run, "work") == "queued"
             assert not starts
-            path.write_text(source.replace("'old'", "'new'"))
+            if change == "delete":
+                path.unlink()
+            elif change == "rename":
+                path.write_text(source.replace("'demo'", "'renamed'"))
+            else:
+                path.write_text(source.replace("'old'", "'new'"))
         finally:
             store.commit_task_terminal(
                 dag_id="one", run_id="run", task_id="work", try_number=1, xcom_values={}
@@ -109,7 +116,9 @@ def test_wait_for_capacity_precedes_worker_and_source_check(tmp_path, monkeypatc
         assert future.result(timeout=10).state == "failed"
     assert not marker.exists()
     assert store.task_try_number("demo", run, "work") == 0
-    assert ("dag_definition_changed", "demo", run) in store.list_audit_actions()
+    assert store.list_audit_actions().count(("dag_definition_changed", "demo", run)) == 1
+    with sqlite3.connect(store.path) as db:
+        assert not db.execute("SELECT * FROM worker_slot").fetchall()
 
 
 def test_failed_worker_start_releases_reservation(tmp_path, monkeypatch):

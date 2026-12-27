@@ -16,3 +16,7 @@
 ## 验证、风险与回滚
 
 使用临时 DAG、日志和库，测试同步与异步冲突、空快照依赖恢复、锁竞争和复核次数、提交可见性与失败回滚、越界重试、Worker 等待后定义移除、SDK 嵌套配置及跨时区周边界。执行全量 pytest、Ruff（src tests examples）、前端测试、生产构建和浏览器交互核验。完成标准为 8 条逐项验证通过、相关回归通过且末轮复审无待修复逻辑问题。重点防范旧快照误用、异常误分类及遗漏入口。无数据库格式变更，回退时按相反顺序撤销本次对应提交并同步恢复静态入口。
+
+## 2026-12-28 06:01 Asia/Shanghai 复审补充
+
+Codex（GPT-6 系列，精确模型 ID 未提供）在 WORKTREE（基准 501db6ea1b702067fb8f1275675ea4fd1c34bc3b，涉及 src/easyflow/cli.py、src/easyflow/_internal/ 下的 scheduler.py、persistent_runner.py、state_store.py 和 local_executor.py）用临时库复现了 DAG 自身 max_active_runs 超过有符号 64 位范围时，回补批次和并发配置已提交而创建运行失败。将第 2 步的存储范围验证扩展到持久化 DAG 的该字段及回补上限，验证无残留批次、原配置不变和同文件其他 DAG 可用。

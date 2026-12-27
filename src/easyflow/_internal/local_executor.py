@@ -6,6 +6,7 @@ import signal
 import time
 import uuid
 from collections.abc import Callable, Iterable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime
 from enum import IntEnum
@@ -14,6 +15,7 @@ from typing import Any
 
 from easyflow._internal.dag_parser import (
     PARSER_TIMEOUT_SECONDS,
+    DagNotFound,
     DagSourceChanged,
     definition_hash_for_dag,
     open_dag_from_file,
@@ -442,7 +444,20 @@ def run_local_task_worker(
     record = store.get_dag_run(dag_id, run_id)
     if record is None:
         raise ValueError(f"DagRun 不存在: {dag_id}/{run_id}")
-    with open_dag_from_file(file_path, dag_id) as dag:
+    with ExitStack() as scope:
+        try:
+            dag = scope.enter_context(open_dag_from_file(file_path, dag_id))
+        except DagNotFound:
+            outcome.value = _WorkerOutcome.DEFINITION_CHANGED
+            return
+        except ValueError:
+            # 加载器也会包装源码读取错误。仅在确认 DAG 文件消失时按定义变更处理。
+            try:
+                Path(file_path).stat()
+            except FileNotFoundError:
+                outcome.value = _WorkerOutcome.DEFINITION_CHANGED
+                return
+            raise
         actual_hash = definition_hash_for_dag(dag, file_path)
         loaded_hash = definition_hash_for_dag(
             dag, file_path, source_sha256=getattr(dag, "_easyflow_source_sha256", None)

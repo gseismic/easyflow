@@ -1,4 +1,5 @@
 import logging
+import sqlite3
 import sys
 from datetime import UTC, datetime
 
@@ -14,6 +15,92 @@ from easyflow._internal.persistent_runner import PersistentDagRunner
 from easyflow._internal.state_store import SQLiteStateStore
 from easyflow.cli import main
 from easyflow.sdk import DAG, task
+
+
+@pytest.mark.parametrize("limit", [None, 1])
+def test_trigger_commits_parallelism_with_run(tmp_path, monkeypatch, limit):
+    path = tmp_path / "demo.py"
+    path.write_text("from easyflow.sdk import DAG\ndemo = DAG('demo')")
+    store = SQLiteStateStore(str(tmp_path / "db"))
+    store.configure_parallelism(2)
+    create = SQLiteStateStore.create_dag_run
+    observed = []
+
+    def observe_commit(self, **kwargs):
+        run_id = create(self, **kwargs)
+        # 调度器一旦能看到排队记录，就必须在独立连接中读到新上限。
+        with sqlite3.connect(self.path) as db:
+            observed.append(db.execute(
+                "SELECT state, value FROM dag_run, runtime_config "
+                "WHERE run_id=? AND key='parallelism'", (run_id,),
+            ).fetchone())
+        return run_id
+
+    monkeypatch.setattr(SQLiteStateStore, "create_dag_run", observe_commit)
+    args = ["dags", "trigger", "demo", "--file", str(path), "--database-url", store.database_url]
+    if limit is not None:
+        args += ["--parallelism", str(limit)]
+    assert main(args) == 0
+    assert observed == [("queued", limit if limit is not None else 2)]
+
+
+def test_trigger_rolls_back_run_on_config_write_error(tmp_path):
+    path = tmp_path / "demo.py"
+    path.write_text("from easyflow.sdk import DAG\ndemo = DAG('demo')")
+    store = SQLiteStateStore(str(tmp_path / "db"))
+    store.configure_parallelism(2)
+    with sqlite3.connect(store.path) as db:
+        db.execute("CREATE TRIGGER reject_update BEFORE UPDATE ON runtime_config "
+                   "BEGIN SELECT RAISE(ABORT, 'config write failed'); END")
+    with pytest.raises(sqlite3.IntegrityError, match="config write failed"):
+        main(["dags", "trigger", "demo", "--file", str(path), "--parallelism", "1",
+              "--database-url", store.database_url])
+    assert store.count_dag_runs(dag_id="demo") == 0
+    assert store.configure_parallelism(3) == 2
+
+
+@pytest.mark.parametrize("command", [
+    ["dags", "trigger", "demo", "--run-id", "fixed"],
+    ["backfill", "create", "--dag-id", "demo", "--start-date", "2026-12-27",
+     "--end-date", "2026-12-27", "--backfill-id", "fixed"],
+])
+def test_parallelism_overflow_can_retry_same_id(tmp_path, command, capsys):
+    path = tmp_path / "demo.py"
+    path.write_text("from easyflow.sdk import DAG\ndemo = DAG('demo', schedule='@daily')")
+    store = SQLiteStateStore(str(tmp_path / "db"))
+    store.configure_parallelism(2)
+    args = [*command, "--file", str(path), "--database-url", store.database_url, "--parallelism"]
+    assert main([*args, str(2**63)]) != 0
+    assert "parallelism" in capsys.readouterr().err
+    assert store.configure_parallelism(3) == 2
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("SELECT COUNT(*) FROM backfill").fetchone() == (0,)
+    assert store.count_dag_runs(dag_id="demo") == 0
+    assert main([*args, str(2**63 - 1)]) == 0
+    assert store.configure_parallelism(3) == 2**63 - 1
+    assert store.count_dag_runs(dag_id="demo") == 1
+
+
+@pytest.mark.parametrize("dag_id", ["bad", "good"])
+def test_unstorable_active_runs_limit_does_not_create_backfill(tmp_path, dag_id):
+    path = tmp_path / "demo.py"
+    path.write_text(
+        "from easyflow.sdk import DAG\n"
+        "bad = DAG('bad', schedule='@daily', max_active_runs=2**63)\n"
+        "good = DAG('good', schedule='@daily')\n"
+    )
+    store = SQLiteStateStore(str(tmp_path / "db"))
+    store.configure_parallelism(2)
+    assert [s.dag_id for s in inspect_dags_from_file(path).sources] == ["good"]
+    args = ["backfill", "create", "--dag-id", dag_id, "--start-date", "2026-12-27",
+            "--end-date", "2026-12-27", "--file", str(path), "--parallelism", "8",
+            "--database-url", store.database_url]
+    if dag_id == "good":
+        args.extend(["--max-active-runs", str(2**63)])
+    assert main(args) != 0
+    assert store.configure_parallelism(3) == 2
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("SELECT COUNT(*) FROM backfill").fetchone() == (0,)
 
 
 @pytest.mark.parametrize("command", [

@@ -270,6 +270,28 @@ def _is_dag_paused(connection: sqlite3.Connection, dag_id: str) -> bool:
     return bool(row and row[0])
 
 
+def validate_concurrency_limit(value: int, name: str = "parallelism") -> None:
+    if type(value) is not int or not 1 <= value <= 2**63 - 1:
+        raise ValueError(f"{name} 必须是 1 至 {2**63 - 1} 之间的整数。")
+
+
+def _configure_parallelism(connection: sqlite3.Connection, value: int, *, override: bool) -> int:
+    if override:
+        connection.execute(
+            "INSERT INTO runtime_config(key, value) VALUES ('parallelism', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (value,),
+        )
+        return value
+    connection.execute(
+        "INSERT OR IGNORE INTO runtime_config(key, value) VALUES ('parallelism', ?)",
+        (value,),
+    )
+    return int(connection.execute(
+        "SELECT value FROM runtime_config WHERE key = 'parallelism'"
+    ).fetchone()[0])
+
+
 class SQLiteStateStore:
     def __init__(self, database_url: str = "sqlite:///./.easyflow/easyflow.db") -> None:
         self.path = path_from_database_url(database_url).resolve()
@@ -324,27 +346,12 @@ class SQLiteStateStore:
 
     def configure_parallelism(self, value: int, *, override: bool = False,
                               scheduler_fence: SchedulerFence | None = None) -> int:
-        if value < 1:
-            raise ValueError("parallelism 必须大于 0。")
+        validate_concurrency_limit(value)
         with self._connect() as connection:
             if scheduler_fence is not None:
                 connection.execute("BEGIN IMMEDIATE")
                 _assert_scheduler_lease(connection, scheduler_fence)
-            if override:
-                connection.execute(
-                    "INSERT INTO runtime_config(key, value) VALUES ('parallelism', ?) "
-                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    (value,),
-                )
-            else:
-                connection.execute(
-                    "INSERT OR IGNORE INTO runtime_config(key, value) VALUES ('parallelism', ?)",
-                    (value,),
-                )
-            row = connection.execute(
-                "SELECT value FROM runtime_config WHERE key = 'parallelism'"
-            ).fetchone()
-        return int(row[0])
+            return _configure_parallelism(connection, value, override=override)
 
     def set_dag_paused(self, dag_id: str, paused: bool) -> None:
         with self._connect() as connection:
@@ -376,7 +383,14 @@ class SQLiteStateStore:
         scheduler_fence: SchedulerFence | None = None,
         reprocessing_behavior: str | None = None,
         check_definition: Callable[[], None] | None = None,
+        parallelism: int | None = None,
     ) -> str:
+        if parallelism is not None:
+            validate_concurrency_limit(parallelism)
+        if dag.max_active_runs is not None:
+            validate_concurrency_limit(dag.max_active_runs, "max_active_runs")
+        if max_active_runs is not None:
+            validate_concurrency_limit(max_active_runs, "max_active_runs")
         now = _utc_now()
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -499,6 +513,9 @@ class SQLiteStateStore:
                     """,
                     (dag.dag_id, run_id, task.task_id),
                 )
+            if parallelism is not None:
+                # 其他调度器看见排队记录时，显式指定的实例上限必须已经生效。
+                _configure_parallelism(connection, parallelism, override=True)
 
         return run_id
 
@@ -511,7 +528,12 @@ class SQLiteStateStore:
         end_logical_date: int | datetime,
         reprocessing_behavior: str,
         max_active_runs: int | None,
+        parallelism: int | None = None,
     ) -> None:
+        if parallelism is not None:
+            validate_concurrency_limit(parallelism)
+        if max_active_runs is not None:
+            validate_concurrency_limit(max_active_runs, "max_active_runs")
         now = _utc_now()
         with self._connect() as connection:
             connection.execute(
@@ -532,6 +554,8 @@ class SQLiteStateStore:
                     now,
                 ),
             )
+            if parallelism is not None:
+                _configure_parallelism(connection, parallelism, override=True)
 
     def dag_run_exists_for_logical_date(
         self,

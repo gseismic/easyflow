@@ -42,6 +42,7 @@ from easyflow._internal.state_store import (
     SchedulerFence,
     SchedulerLeaseLost,
     SQLiteStateStore,
+    validate_concurrency_limit,
 )
 from easyflow._time import timestamp_us, utc_datetime
 from easyflow.sdk.states import DagRunState
@@ -190,8 +191,8 @@ def run_scheduler_once_for_sources(
 ) -> tuple[list[ScheduledRunSummary], list[SchedulerIssue]]:
     validate_executor(executor)
     now = utc_datetime(now) if now is not None else datetime.now(UTC)
-    if parallelism is not None and parallelism < 1:
-        raise ValueError("parallelism 必须大于 0。")
+    if parallelism is not None:
+        validate_concurrency_limit(parallelism)
     with scheduler_session(
         store=store, owner=owner, lease_seconds=lease_seconds
     ) as heartbeat:
@@ -561,13 +562,12 @@ def create_backfill(
     override_parallelism: bool = False,
 ) -> BackfillSummary:
     validate_executor(executor)
-    if parallelism < 1:
-        raise ValueError("parallelism 必须大于 0。")
+    validate_concurrency_limit(parallelism)
     if reprocessing_behavior not in {"none", "failed", "completed"}:
         raise ValueError("reprocessing-behavior 必须是 none、failed 或 completed。")
     dag = load_dag_snapshot(file_path, dag_id)
-    if max_active_runs is not None and max_active_runs < 1:
-        raise ValueError("max_active_runs 必须大于 0。")
+    if max_active_runs is not None:
+        validate_concurrency_limit(max_active_runs, "max_active_runs")
     max_active_runs = max_active_runs or 1
     ranges = backfill_logical_date_ranges(
         dag.schedule,
@@ -587,8 +587,10 @@ def create_backfill(
         end_logical_date=ranges[-1][1],
         reprocessing_behavior=reprocessing_behavior,
         max_active_runs=max_active_runs,
+        parallelism=parallelism if override_parallelism else None,
     )
-    parallelism = store.configure_parallelism(parallelism, override=override_parallelism)
+    if not override_parallelism:
+        parallelism = store.configure_parallelism(parallelism)
     stopped = threading.Event()
     runner = PersistentDagRunner(store, log_root=log_root, should_continue=lambda: not stopped.is_set())
     summaries: list[ScheduledRunSummary] = []

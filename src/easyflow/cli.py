@@ -39,7 +39,11 @@ from easyflow._internal.scheduler import (
     scheduler_session,
 )
 from easyflow._internal.schedules import parse_backfill_boundary
-from easyflow._internal.state_store import DagRunCapacityError, SQLiteStateStore
+from easyflow._internal.state_store import (
+    DagRunCapacityError,
+    SQLiteStateStore,
+    validate_concurrency_limit,
+)
 from easyflow._time import utc_datetime
 
 DEFAULT_DATABASE_URL = "sqlite:///./.easyflow/easyflow.db"
@@ -214,8 +218,8 @@ def dags_trigger(
         conf = json.loads(conf_json)
         if not isinstance(conf, dict):
             _error("--conf-json 必须是 JSON 对象。")
-        if parallelism is not None and parallelism < 1:
-            raise ValueError("parallelism 必须大于 0。")
+        if parallelism is not None:
+            validate_concurrency_limit(parallelism)
         source = refresh_dag_source(source)
         runner = PersistentDagRunner(store, log_root=log_root)
         created = runner.create_manual_run(
@@ -224,10 +228,9 @@ def dags_trigger(
             logical_date=_parse_logical_date(logical_date),
             run_id=run_id,
             conf=conf,
+            parallelism=parallelism,
         )
-        chosen_parallelism = store.configure_parallelism(
-            parallelism or 1, override=parallelism is not None
-        )
+        chosen_parallelism = parallelism if parallelism is not None else store.configure_parallelism(1)
         result = runner.run_existing(
             source.dag,
             run_id=created,
@@ -389,8 +392,8 @@ def scheduler(
     try:
         validate_executor(executor)
         store = SQLiteStateStore(database_url)
-        if parallelism is not None and parallelism < 1:
-            raise ValueError("parallelism 必须大于 0。")
+        if parallelism is not None:
+            validate_concurrency_limit(parallelism)
         if once:
             sources, parse_issues = _resolve_dag_sources(
                 file_path=file,
